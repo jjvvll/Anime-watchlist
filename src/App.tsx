@@ -25,23 +25,30 @@ function watchUrl(a: Anime) {
 
 type View = 'anime' | 'links' | 'discover'
 type Phase = 'loading' | 'login' | 'setup' | 'update' | 'ready' | 'error'
-type Filter = 'all' | 'favorites' | 'weekly' | 'watching' | 'scheduled' | 'completed' | 'dropped'
+type Filter = 'all' | 'favorites' | 'weekly' | 'watching' | 'scheduled' | 'waiting' | 'completed' | 'dropped'
 const FILTERS: { id: Filter; label: string; title: string }[] = [
   { id: 'all', label: 'All', title: 'Everything, with scheduled seasons and the archive' },
   { id: 'favorites', label: 'Favorites', title: 'Anime you starred' },
   { id: 'weekly', label: 'Weekly', title: 'Shows still airing' },
   { id: 'watching', label: 'Watching', title: 'Finished / older series you are in the middle of' },
   { id: 'scheduled', label: 'Scheduled', title: 'Seasons you plan to watch' },
+  { id: 'waiting', label: 'Waiting', title: 'Listed but not out yet (a movie in cinemas, an announced season)' },
   { id: 'completed', label: 'Completed', title: 'Finished, including archived weeklies' },
   { id: 'dropped', label: 'Dropped', title: 'Shows you stopped' },
 ]
+/** Listed on the site but nothing watchable yet. */
+function isWaiting(a: Anime) {
+  return a.latest_episode === 0 && !a.archived && a.status !== 'dropped'
+}
+
 function inFilter(a: Anime, f: Filter) {
   switch (f) {
     case 'all': return true
     case 'favorites': return a.is_favorite
     case 'weekly': return a.kind === 'weekly' && !a.archived && a.status !== 'dropped'
     case 'watching': return a.kind !== 'weekly' && a.status === 'watching' && !a.archived
-    case 'scheduled': return a.status === 'plan' && !a.archived
+    case 'scheduled': return a.status === 'plan' && !a.archived && !isWaiting(a)
+    case 'waiting': return isWaiting(a)
     case 'completed': return a.status === 'completed' || a.archived
     case 'dropped': return a.status === 'dropped'
   }
@@ -261,6 +268,8 @@ function Watchlist({
     const liftFavs = filter === 'all' || filter === 'favorites'
     const isAll = filter === 'all'
     const ownScheduled = isAll || filter === 'scheduled'
+    const ownWaiting = isAll || filter === 'waiting'
+    const inOwn = (a: Anime) => (ownWaiting && isWaiting(a)) || (ownScheduled && a.status === 'plan')
     const favorites = (liftFavs ? active.filter((a) => a.is_favorite) : []).sort((x, y) => {
       if (x.kind !== y.kind) return x.kind === 'weekly' ? -1 : 1
       return x.kind === 'weekly' ? weeklyOrder(x, y) : byPosition(x, y)
@@ -271,23 +280,24 @@ function Watchlist({
     }
     // New episodes first (most behind first), then whatever drops soonest.
     const allWeekly = active
-      .filter((a) => !(liftFavs && a.is_favorite) && a.kind === 'weekly' && !(ownScheduled && a.status === 'plan'))
+      .filter((a) => !(liftFavs && a.is_favorite) && a.kind === 'weekly' && !inOwn(a))
       .sort(weeklyOrder)
     const upNext = allWeekly.filter((a) => unwatched(a) > 0 || dropsToday(a))
     // Only "All" trims Weekly to what's new; the Weekly filter shows every airing show.
     const weekly = showAllWeekly || !isAll ? allWeekly : upNext
     const series = active
-      .filter((a) => !(liftFavs && a.is_favorite) && a.kind !== 'weekly' && !(ownScheduled && a.status === 'plan'))
+      .filter((a) => !(liftFavs && a.is_favorite) && a.kind !== 'weekly' && !inOwn(a))
       .sort(byPosition)
     // Seasons you scheduled (Plan to watch), shown on their own under All.
-    const scheduled = ownScheduled ? active.filter((a) => !(liftFavs && a.is_favorite) && a.status === 'plan') : []
+    const scheduled = ownScheduled ? active.filter((a) => !(liftFavs && a.is_favorite) && a.status === 'plan' && !(ownWaiting && isWaiting(a))) : []
+    const waiting = ownWaiting ? active.filter((a) => !(liftFavs && a.is_favorite) && isWaiting(a)) : []
     const archived = visible
       .filter((a) => a.archived)
       .sort((x, y) => (y.archived_at ?? '').localeCompare(x.archived_at ?? ''))
     const today = active.filter(dropsToday).length
     const newCount = active.filter((a) => a.kind === 'weekly' && unwatched(a) > 0).length
     const nextUp = allWeekly.filter((a) => !upNext.includes(a)).sort(byDrop)[0] ?? null
-    return { favorites, weekly, allWeekly, upNext, nextUp, series, scheduled, archived, today, newCount, isAll }
+    return { favorites, weekly, allWeekly, upNext, nextUp, series, scheduled, waiting, archived, today, newCount, isAll }
   }, [visible, now, showAllWeekly, filter])
 
   const patch = async (a: Anime, change: AnimeInput, message?: string) => {
@@ -341,9 +351,14 @@ function Watchlist({
   const completeAll = async (a: Anime) => {
     setToast('Marking every season as completed…')
     try {
-      const saved = await api.completeAll(a.id)
-      setItems((xs) => xs.map((x) => (x.id === saved.id ? saved : x)))
-      setToast(`"${saved.title}" — all seasons completed`)
+      const { upcoming = [], ...saved } = await api.completeAll(a.id)
+      setItems((xs) => xs.map((x) => (x.id === saved.id ? (saved as Anime) : x)))
+      if (upcoming.length) {
+        setItems(await api.list())
+        setToast(`All seasons completed. Still to come: ${upcoming.map((u) => u.title ?? u.label).join(', ')} — added to Waiting`)
+      } else {
+        setToast(`"${saved.title}" — all seasons completed`)
+      }
     } catch (e) {
       setToast(e instanceof Error ? e.message : 'Could not update')
     }
@@ -359,6 +374,9 @@ function Watchlist({
       setToast(e instanceof Error ? e.message : 'Could not schedule')
     }
   }
+
+  // Anime you asked to be told about that have just become watchable (until you dismiss them).
+  const released = items.filter((a) => a.notify_release && a.released_at)
 
   const canArrange = filter === 'watching' && !query.trim()
   const arranging = arrangeOn && canArrange
@@ -382,7 +400,20 @@ function Watchlist({
     }
   }
 
+  const checkUpcoming = async (a: Anime) => {
+    setToast(`Checking what's still to come for "${a.title}"…`)
+    try {
+      const { upcoming } = await api.upcoming(a.id)
+      if (!upcoming.length) return setToast(`Nothing unreleased for "${a.title}" — you're up to date`)
+      setItems(await api.list())
+      setToast(`Still to come: ${upcoming.map((u) => u.title ?? u.label).join(', ')} — added to Waiting`)
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : 'Could not check')
+    }
+  }
+
   const cardProps = {
+    onCheckUpcoming: checkUpcoming,
     onSchedule: scheduleSeason,
     onSwitchSeason: switchSeason,
     onCompleteAll: completeAll,
@@ -391,7 +422,7 @@ function Watchlist({
     onEdit: (a: Anime) => setEditing(a),
     onDelete: remove,
   }
-  const activeCount = sections.favorites.length + sections.allWeekly.length + sections.series.length + sections.scheduled.length
+  const activeCount = sections.favorites.length + sections.allWeekly.length + sections.series.length + sections.scheduled.length + sections.waiting.length
 
   return (
     <div className="app">
@@ -451,6 +482,25 @@ function Watchlist({
           ))}
         </div>
       </div>
+
+      {view === 'anime' && released.length > 0 && (
+        <section className="release-banner" aria-label="Newly released">
+          {released.map((a) => (
+            <div key={a.id} className="release-row">
+              {a.thumbnail_url && <img src={a.thumbnail_url} alt="" referrerPolicy="no-referrer" />}
+              <p>
+                <b>Now available:</b> {a.title}
+              </p>
+              <a className="btn primary small" href={a.url} target="_blank" rel="noreferrer">
+                Watch now
+              </a>
+              <button className="btn ghost small" onClick={() => patch(a, { notify_release: false })}>
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
 
       {view === 'links' ? (
         <Links addSignal={linkAddSignal} query={query} />
@@ -598,6 +648,20 @@ function Watchlist({
             </section>
           )}
 
+          {sections.waiting.length > 0 && (
+            <section className="section">
+              <h2 className="section-title">
+                Waiting <span className="count">{sections.waiting.length}</span>
+                <span className="section-sub">listed but not out yet · you’ll be told when it is</span>
+              </h2>
+              <div className="grid">
+                {sections.waiting.map((a) => (
+                  <Card key={a.id} anime={a} showKind {...cardProps} />
+                ))}
+              </div>
+            </section>
+          )}
+
           {sections.archived.length > 0 && (
             <details className="section archive" open={filter === 'completed' || undefined}>
               <summary className="section-title">
@@ -641,6 +705,7 @@ function Card({
   onSwitchSeason,
   onCompleteAll,
   onSchedule,
+  onCheckUpcoming,
   arrange,
 }: {
   anime: Anime
@@ -652,6 +717,7 @@ function Card({
   onSwitchSeason: (a: Anime, url: string) => void
   onCompleteAll: (a: Anime) => void
   onSchedule: (s: { url: string; label: string }) => void
+  onCheckUpcoming: (a: Anime) => void
   arrange?: {
     index: number
     count: number
@@ -670,6 +736,8 @@ function Card({
   const isWeekly = a.kind === 'weekly'
   const drop = isWeekly && !a.archived ? nextDrop(a.next_episode_at, now) : null
   const fresh = unwatched(a)
+  const notOut = a.latest_episode === 0 && !a.archived
+  const justReleased = a.notify_release && !!a.released_at
   const nextEp = (a.episode ?? 0) + 1
   const link = watchUrl(a)
   const dropInfo = drop ? describeDrop(drop, new Date(now)) : null
@@ -737,6 +805,8 @@ function Card({
         <span className="site-tag">{siteName(a.url)}</span>
         {showKind && <span className={`kind-tag ${a.kind}`}>{isWeekly ? 'Weekly' : 'Finished'}</span>}
         {fresh > 0 && <span className="new-tag">{fresh === 1 ? 'New episode' : `${fresh} new episodes`}</span>}
+        {justReleased && <span className="new-tag">Just released</span>}
+        {notOut && <span className="soon-tag">{a.notify_release ? '🔔 ' : ''}Not out yet</span>}
         {progress && <span className="progress-tag">{progress}</span>}
       </a>
       {!showImg && (
@@ -795,6 +865,10 @@ function Card({
               value={seasonIdx >= 0 ? `move:${seasonIdx}` : ''}
               onChange={(e) => {
                 const [action, idx] = e.target.value.split(':')
+                if (action === 'upcoming') {
+                  e.target.value = seasonIdx >= 0 ? `move:${seasonIdx}` : ''
+                  return onCheckUpcoming(a)
+                }
                 const target = seasons[Number(idx)]
                 if (!target) return
                 if (action === 'plan') onSchedule(target)
@@ -819,6 +893,9 @@ function Card({
                   ),
                 )}
               </optgroup>
+              <optgroup label="More">
+                <option value="upcoming:0">⏳ Find seasons / movies not out yet</option>
+              </optgroup>
             </select>
           )}
           {seasonDone && next && (
@@ -827,6 +904,21 @@ function Card({
             </button>
           )}
           {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
+          {a.status === 'completed' && seasons.length > 1 && !a.archived && (
+            <button className="notify-btn" onClick={() => onCheckUpcoming(a)} title="Look for seasons or movies of this show that aren't out yet">
+              ⏳ Check for unreleased
+            </button>
+          )}
+          {(notOut || justReleased) && (
+            <button
+              className={`notify-btn ${a.notify_release ? 'on' : ''}`}
+              onClick={() => onPatch(a, { notify_release: !a.notify_release }, a.notify_release ? 'Release alert off' : "We'll tell you when it's out")}
+              aria-pressed={a.notify_release}
+              title={a.notify_release ? 'Turn the release alert off' : 'Get told when this becomes watchable'}
+            >
+              {justReleased ? '🎉 Out now — dismiss' : a.notify_release ? '🔔 Notifying when it’s out' : '🔕 Notify me when it’s out'}
+            </button>
+          )}
           {a.notes && <p className="notes" title={a.notes}>{a.notes}</p>}
         </div>
 

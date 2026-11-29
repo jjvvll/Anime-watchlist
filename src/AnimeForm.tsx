@@ -31,6 +31,10 @@ export function AnimeForm({
   const [latest, setLatest] = useState<number | null>(initial?.latest_episode ?? null)
   // Every season the site lists for this show, so you can add a specific one (e.g. schedule Season 3).
   const [seasonList, setSeasonList] = useState<SeasonEntry[]>(initial?.seasons ?? [])
+  // Release alert: on by default for anything that isn't watchable yet.
+  const [notify, setNotify] = useState<boolean | null>(initial ? initial.notify_release : null)
+  const notOut = latest === 0
+  const notifyOn = notify ?? notOut
   const [fetching, setFetching] = useState(false)
   const [fetchMsg, setFetchMsg] = useState('')
   const [saving, setSaving] = useState(false)
@@ -105,6 +109,7 @@ export function AnimeForm({
             airing_status: airing,
             anilist_id: anilistId,
             latest_episode: latest,
+            notify_release: notifyOn,
             // Having an episode recorded means you've started it.
             status: status === 'plan' && episode.trim() && Number(episode) > 0 && !initial ? 'watching' : status,
           })
@@ -259,6 +264,14 @@ export function AnimeForm({
           <span className="star">{fav ? '★' : '☆'}</span> Favorite
         </label>
       </div>
+
+      {(notOut || notifyOn) && (
+        <label className={`fav-toggle notify-toggle ${notifyOn ? 'on' : ''}`}>
+          <input type="checkbox" checked={notifyOn} onChange={(e) => setNotify(e.target.checked)} />
+          <span aria-hidden>{notifyOn ? '🔔' : '🔕'}</span>
+          {notOut ? 'Not out yet — notify me when it is' : 'Notify me when it’s out'}
+        </label>
+      )}
 
       <label className="field">
         <span>Notes <em className="muted">(optional)</em></span>

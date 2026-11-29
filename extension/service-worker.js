@@ -72,6 +72,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   ;(async () => {
     if (msg.type === 'progress') {
       sendResponse(await report(sender.tab?.id, msg.url, msg.title))
+    } else if (msg.type === 'check-releases') {
+      sendResponse(await checkReleases())
     } else if (msg.type === 'move') {
       // From the popup: save this page now instead of waiting for the 10-second check.
       sendResponse(await report(msg.tabId, msg.url, msg.title))
@@ -97,3 +99,72 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await chrome.storage.session.remove(`tab:${tabId}`)
 })
+
+// ---------- Release alerts ----------
+// Every hour the watchlist server re-checks the anime you're waiting for (a movie still in cinemas, an
+// announced season). Each one that has become watchable comes back once, and gets a desktop notification.
+
+const RELEASE_ALARM = 'check-releases'
+
+async function ensureAlarm() {
+  const existing = await chrome.alarms.get(RELEASE_ALARM)
+  if (!existing) await chrome.alarms.create(RELEASE_ALARM, { delayInMinutes: 1, periodInMinutes: 60 })
+}
+chrome.runtime.onInstalled.addListener(() => { void ensureAlarm() })
+chrome.runtime.onStartup.addListener(() => { void ensureAlarm() })
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === RELEASE_ALARM) await checkReleases()
+})
+
+async function checkReleases() {
+  try {
+    const { released = [] } = await callApi('/releases/check', {})
+    for (const a of released) {
+      // Remember where each notification leads; the worker may sleep before it is clicked.
+      await chrome.storage.local.set({ [`release:${a.id}`]: a.url })
+      await chrome.notifications.create(`release:${a.id}`, {
+        type: 'basic',
+        iconUrl: await iconUrl(),
+        title: 'Now available',
+        message: a.title,
+        contextMessage: 'Click to watch',
+        priority: 2,
+      })
+    }
+    await chrome.storage.local.set({ lastReleaseCheck: { at: Date.now(), found: released.length } })
+    return { ok: true, found: released.length }
+  } catch (e) {
+    await chrome.storage.local.set({ lastReleaseCheck: { at: Date.now(), error: e.message } })
+    return { ok: false, error: e.message }
+  }
+}
+
+chrome.notifications.onClicked.addListener(async (id) => {
+  if (!id.startsWith('release:')) return
+  const key = id
+  const { [key]: url } = await chrome.storage.local.get(key)
+  if (url) await chrome.tabs.create({ url })
+  await chrome.notifications.clear(id)
+  await chrome.storage.local.remove(key)
+})
+
+// The notification icon is drawn at run time (a lime note on the app's dark tile), so no image file is needed.
+async function iconUrl() {
+  const c = new OffscreenCanvas(128, 128)
+  const g = c.getContext('2d')
+  g.fillStyle = '#0f0f0f'
+  g.beginPath()
+  g.roundRect(0, 0, 128, 128, 28)
+  g.fill()
+  g.fillStyle = '#dafa9c'
+  g.font = 'bold 84px sans-serif'
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText('♪', 64, 70)
+  const blob = await c.convertToBlob({ type: 'image/png' })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return `data:image/png;base64,${btoa(bin)}`
+}

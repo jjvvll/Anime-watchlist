@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Watchlist Tracker",
-  "version": "1.1.0",
-  "description": "Saves the episode you're watching on Anikoto and Re:ANIME to your personal watchlist.",
+  "version": "1.2.0",
+  "description": "Saves the episode you're watching on Anikoto and Re:ANIME to your watchlist, and tells you when an anime you're waiting for comes out.",
   "permissions": [
-    "storage"
+    "storage",
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
     "*://anikototv.bz/*",

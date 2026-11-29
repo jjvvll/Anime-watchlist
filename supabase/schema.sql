@@ -40,6 +40,11 @@ alter table public.anime_watchlist add column if not exists latest_episode integ
 -- Your own order for the Watching list (Rearrange); empty = newest first.
 alter table public.anime_watchlist add column if not exists position double precision;
 
+-- Release alerts for anime that are listed but not watchable yet (a movie in cinemas, an announced season).
+alter table public.anime_watchlist add column if not exists notify_release boolean not null default false;
+alter table public.anime_watchlist add column if not exists released_at    timestamptz;  -- when it became watchable
+alter table public.anime_watchlist add column if not exists notified_at    timestamptz;  -- when the desktop alert went out
+
 -- All seasons of the show (from the site), so one card can follow the show season by season.
 alter table public.anime_watchlist add column if not exists seasons jsonb;
 

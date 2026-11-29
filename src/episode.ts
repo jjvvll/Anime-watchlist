@@ -56,7 +56,8 @@ export function animeKey(url: string): string | null {
     const u = new URL(url)
     const host = u.hostname.replace(/^www\./, '')
     const site = host.includes('anikoto') ? 'anikoto' : host.includes('reanime') ? 'reanime' : host
-    const watch = u.pathname.match(/^\/watch\/([^/]+)/)?.[1]
+    // Re:ANIME's /anime/<slug> info page is the same anime as /watch/<slug>.
+    const watch = u.pathname.match(/^\/(?:watch|anime)\/([^/]+)/)?.[1]
     const path = watch ?? u.pathname.replace(/\/(ep-\d+|episode-\d+)\/?$/i, '').replace(/\/$/, '')
     return `${site}:${decodeURIComponent(path).toLowerCase()}`
   } catch {
@@ -68,4 +69,18 @@ export function animeKey(url: string): string | null {
 export function episodeFromTitle(title: string): number | null {
   const m = title.match(/\bEp(?:isode)?\.?\s*(\d+)/i)
   return m ? Number(m[1]) : null
+}
+
+/** Re:ANIME's info page (/anime/<slug>) and watch page (/watch/<slug>) are the same anime; keep the watch page. */
+export function canonicalUrl(url: string): string {
+  try {
+    const u = new URL(url)
+    if (u.hostname.includes('reanime') && u.pathname.startsWith('/anime/')) {
+      u.pathname = u.pathname.replace(/^\/anime\//, '/watch/')
+      return u.href
+    }
+  } catch {
+    /* not a URL */
+  }
+  return url
 }

@@ -4,6 +4,7 @@ import { matchBracket, topLevelObjects } from './seasons.ts'
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
+/** Newest watchable episode; 0 when the site lists the anime but nothing can be played yet; null when unknown. */
 export async function latestEpisode(pageUrl: string, html: string): Promise<number | null> {
   const u = new URL(pageUrl)
   if (u.hostname.includes('anikoto')) return anikotoLatest(u, html)
@@ -29,13 +30,14 @@ async function anikotoLatest(u: URL, html: string): Promise<number | null> {
     any = Math.max(any, n)
     if (/data-sub="1"/.test(m[0])) subbed = Math.max(subbed, n)
   }
-  return subbed || any || null
+  // The list was read: 0 means nothing is watchable yet (e.g. a movie still in cinemas).
+  return subbed || any
 }
 
 // Re:ANIME embeds `episodes:[{number:7, playable:true, subbed:true, …}]` in the page data.
 function reanimeLatest(html: string): number | null {
   const i = html.indexOf('episodes:[{')
-  if (i < 0) return null
+  if (i < 0) return /\bepisodes:\[\]/.test(html) ? 0 : null // announced, nothing listed yet
   const block = matchBracket(html, i + 'episodes:'.length)
   if (!block) return null
   let subbed = 0
@@ -46,7 +48,8 @@ function reanimeLatest(html: string): number | null {
     any = Math.max(any, n)
     if (!/\bsubbed:false/.test(obj)) subbed = Math.max(subbed, n)
   }
-  return subbed || any || null
+  // The list was read: 0 means nothing is watchable yet (e.g. a movie still in cinemas).
+  return subbed || any
 }
 
 /** Re:ANIME: `next_airing_episode:{airing_at:"2026-11-29T14:15:00Z",episode:8}` → unix seconds. */

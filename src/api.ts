@@ -24,8 +24,19 @@ export interface Anime {
   seasons: SeasonEntry[] | null
   latest_episode: number | null
   position: number | null
+  notify_release: boolean
+  released_at: string | null
+  notified_at: string | null
   created_at: string
   updated_at: string
+}
+
+/** A season or movie of a show that's listed but not watchable yet. */
+export interface Upcoming {
+  label: string
+  title: string | null
+  url: string
+  card_id: string | null
 }
 
 export type AnimeInput = Partial<
@@ -33,6 +44,7 @@ export type AnimeInput = Partial<
     Anime,
     | 'title' | 'url' | 'thumbnail_url' | 'is_favorite' | 'status' | 'notes' | 'season' | 'episode'
     | 'total_episodes' | 'kind' | 'archived' | 'next_episode_at' | 'airing_status' | 'anilist_id' | 'latest_episode'
+    | 'notify_release'
   >
 >
 
@@ -90,7 +102,9 @@ export const api = {
   remove: (id: string) => call(`/anime/${id}`, { method: 'DELETE' }),
   reorder: (ids: string[]) => call<{ ok: true }>('/anime/reorder', { method: 'POST', body: JSON.stringify({ ids }) }),
   schedule: (url: string) => call<Anime & { already?: boolean }>('/anime/schedule', { method: 'POST', body: JSON.stringify({ url }) }),
-  completeAll: (id: string) => call<Anime>(`/anime/${id}/complete-all`, { method: 'POST' }),
+  completeAll: (id: string) => call<Anime & { upcoming?: Upcoming[] }>(`/anime/${id}/complete-all`, { method: 'POST' }),
+  upcoming: (id: string) =>
+    call<{ upcoming: Upcoming[] }>(`/anime/${id}/upcoming`, { method: 'POST', body: JSON.stringify({ add: true }) }),
   switchSeason: (id: string, url: string) =>
     call<Anime>(`/anime/${id}/switch-season`, { method: 'POST', body: JSON.stringify({ url }) }),
   metadata: (url: string) => call<Metadata>(`/metadata?url=${encodeURIComponent(url)}`),

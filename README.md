@@ -72,3 +72,12 @@ Needs `MAL_CLIENT_ID` in `.env.local` and in Vercel's Environment Variables. Onl
 - **This season:** MAL's ranking for the current season, highest score first. Use ‹ › to change season, and the checkbox to include shows continuing from earlier seasons.
 - **For you:** gathers MAL's "fans also liked" recommendations for every anime in your list. Your favorites count double and dropped shows are ignored. Suggestions are ranked by how many of your shows point to them, then by score, and anything you already have is left out.
 - **+ Add:** finds the anime's watch page on Re:ANIME (matched by MAL ID) or Anikoto (matched by title), and adds it as *Plan to watch* with everything filled in.
+
+## Release alerts
+
+For anime the sites list but that can't be watched yet, such as a movie still in cinemas or an announced season.
+
+- Add it like any other anime (a Re:ANIME `/anime/…` info-page link works too). If nothing can be played yet, the card shows **Not out yet** and **🔔 Notify me when it's out** is turned on. You can switch it off on the card or in the form.
+- The app re-checks waiting cards every couple of hours whenever it's open. When one becomes watchable, a **Now available** banner appears with **Watch now** and **Dismiss**, and the card shows **Just released**.
+- The extension also checks every hour in the background and shows a desktop notification. Clicking it opens the episode. This needs Chrome running and your watchlist server reachable (`npm run dev`, or your Vercel address in the extension's Settings). The popup has a **Check now** button.
+- **Waiting filter:** everything that's listed but not out yet. When you press **Completed all seasons**, the app checks the show's whole list (seasons and movies) and adds anything unreleased as a Waiting card with its alert on. On any card, the season dropdown has **⏳ Find seasons / movies not out yet**, and Completed cards also show a **⏳ Check for unreleased** button.

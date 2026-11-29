@@ -571,3 +571,33 @@ input::placeholder, textarea::placeholder { color: color-mix(in oklab, var(--ink
 .card.dragging { opacity: 0.4; }
 .card.drop-target { border-color: var(--action); border-style: solid; box-shadow: 0 0 0 2px color-mix(in oklab, var(--action) 35%, transparent); }
 .view-all:disabled { opacity: 0.45; cursor: default; }
+
+/* ---------- Release alerts ---------- */
+.soon-tag {
+  position: absolute; top: var(--s-2); left: var(--s-2);
+  height: 24px; padding: 0 var(--s-2); display: inline-flex; align-items: center;
+  font-size: var(--t-label); font-weight: 500; white-space: nowrap;
+  border-radius: var(--r-btn); background: rgba(15, 15, 15, 0.86); color: var(--ink);
+  border: 1px dashed var(--line-strong);
+}
+.card.is-fav .soon-tag { top: 38px; }
+.notify-btn {
+  font: inherit; font-size: var(--t-small); font-weight: 500;
+  height: var(--btn-h-sm); width: 100%; cursor: pointer;
+  border-radius: var(--r-btn); border: 1px dashed var(--line-strong);
+  background: transparent; color: var(--muted);
+  transition: background-color var(--m-out) var(--ease), border-color var(--m-out) var(--ease), color var(--m-out) var(--ease);
+}
+.notify-btn.on { border-style: solid; border-color: color-mix(in oklab, var(--action) 55%, transparent); color: var(--action); background: var(--action-soft); }
+@media (hover: hover) and (pointer: fine) { .notify-btn:hover { color: var(--ink); border-color: color-mix(in oklab, var(--ink) 35%, transparent); } }
+.notify-toggle { width: 100%; }
+.release-banner { display: grid; gap: var(--s-2); margin-bottom: var(--s-6); }
+.release-row {
+  display: flex; align-items: center; gap: var(--s-3);
+  padding: var(--s-3) var(--s-4); border-radius: var(--r-lg);
+  background: var(--action-soft); border: 1px solid color-mix(in oklab, var(--action) 50%, transparent);
+}
+.release-row img { width: 36px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; flex: none; }
+.release-row p { margin-right: auto; color: var(--ink); }
+.release-row b { color: var(--action); font-weight: 600; }
+@media (pointer: coarse) { .notify-btn { height: 44px; } }

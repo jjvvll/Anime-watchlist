@@ -49,3 +49,5 @@ button {
 button.primary, form button { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); border-radius: 999px; }
 button:disabled { opacity: 0.6; cursor: default; }
 .next { color: var(--gold); font-weight: 600; }
+.releases { gap: 6px; }
+.releases button { justify-self: start; }

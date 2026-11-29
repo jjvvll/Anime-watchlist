@@ -6,7 +6,7 @@ import { fetchSeasons } from './seasons.ts'
 import { latestEpisode, reanimeNextAiring } from './episodes.ts'
 import { findWatchPage, malClient, malIdsFor, seasonOf } from './mal.ts'
 import { nextSeason, orderedMains, seasonPosition, type SeasonEntry } from '../src/seasons.ts'
-import { animeKey, episodeFromTitle, episodeFromUrl, seasonFromTitle, urlForEpisode } from '../src/episode.ts'
+import { animeKey, canonicalUrl, episodeFromTitle, episodeFromUrl, seasonFromTitle, urlForEpisode } from '../src/episode.ts'
 
 type Env = Record<string, string | undefined>
 type Next = (err?: unknown) => void
@@ -17,7 +17,7 @@ const COOKIE = 'aw_session'
 const STATUSES = ['plan', 'watching', 'completed', 'dropped']
 const EDITABLE = [
   'title', 'url', 'thumbnail_url', 'is_favorite', 'status', 'notes', 'season', 'episode',
-  'kind', 'archived', 'next_episode_at', 'total_episodes', 'anilist_id', 'airing_status', 'seasons', 'latest_episode',
+  'kind', 'archived', 'next_episode_at', 'total_episodes', 'anilist_id', 'airing_status', 'seasons', 'latest_episode', 'notify_release',
 ] as const
 const INT_FIELDS: Record<string, [min: number, label: string]> = {
   season: [1, 'Season'],
@@ -29,7 +29,7 @@ const INT_FIELDS: Record<string, [min: number, label: string]> = {
 // Columns added after the first version; used to detect a database that still needs the SQL update.
 const COLUMNS =
   'id,title,url,thumbnail_url,is_favorite,status,notes,created_at,updated_at,season,episode,' +
-  'kind,archived,archived_at,next_episode_at,total_episodes,anilist_id,airing_status,airing_checked_at,seasons,latest_episode,position'
+  'kind,archived,archived_at,next_episode_at,total_episodes,anilist_id,airing_status,airing_checked_at,seasons,latest_episode,position,notify_release,released_at,notified_at'
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
@@ -177,7 +177,19 @@ export function createApi(env: Env) {
       if (typeof change.episode === 'number' && typeof change.url === 'string') change.url = urlForEpisode(change.url, change.episode)
       const upd = await requireDb().from(TABLE).update(change).eq('id', row.id).select(COLUMNS).single()
       if (upd.error) throw dbError(upd.error)
-      return send(res, 200, upd.data)
+      // Finished everything that's out: anything on the show's list that isn't released yet becomes a Waiting card.
+      const upcoming = await findUpcoming(upd.data as unknown as AnimeRow, true).catch(() => [])
+      return send(res, 200, { ...(upd.data as unknown as AnimeRow), upcoming })
+    }
+
+    // "Check for unreleased" on a card: which seasons / movies of this show are listed but not out yet.
+    const up = path.match(/^\/anime\/([0-9a-f-]{36})\/upcoming$/i)
+    if (up && method === 'POST') {
+      const body = await readJson(req)
+      const cur = await requireDb().from(TABLE).select(COLUMNS).eq('id', up[1]).single()
+      if (cur.error) throw dbError(cur.error)
+      const upcoming = await findUpcoming(cur.data as unknown as AnimeRow, body.add !== false)
+      return send(res, 200, { upcoming })
     }
 
     // "Next season" / season picker on a card: move the card to another season of the same show.
@@ -340,7 +352,7 @@ export function createApi(env: Env) {
       const soon = new Date(now.getTime() - 30 * 60_000).toISOString()
       const { data, error } = await requireDb()
         .from(TABLE)
-        .select('id,url,next_episode_at,airing_checked_at,latest_episode')
+        .select(CHECK_FIELDS)
         .eq('kind', 'weekly')
         .eq('archived', false)
         .or(`airing_checked_at.is.null,airing_checked_at.lt.${soon}`)
@@ -351,7 +363,7 @@ export function createApi(env: Env) {
       const seasonsCutoff = new Date(Math.max(now.getTime() - 7 * 24 * 3600_000, Date.parse(SEASON_READER_UPDATED))).toISOString()
       const staleSeasons = await requireDb()
         .from(TABLE)
-        .select('id,url,next_episode_at')
+        .select(CHECK_FIELDS)
         .or(`seasons.is.null,airing_checked_at.is.null,airing_checked_at.lt.${seasonsCutoff}`)
         .limit(40)
       const dueAiring = (data ?? []).filter((r) => {
@@ -359,29 +371,36 @@ export function createApi(env: Env) {
         if (r.next_episode_at && new Date(r.next_episode_at) < now) return true // aired: 30-minute re-checks
         return r.airing_checked_at < cutoff // no date known: every 6 hours
       })
-      const due = [...new Map([...dueAiring, ...(staleSeasons.data ?? [])].map((r) => [r.id, r])).values()].slice(0, 40)
-      const updated = await mapLimit(due, 5, async (r) => {
-        {
-          const m = await fetchMetadata(r.url).catch(() => null)
-          const change: Record<string, unknown> = { airing_checked_at: now.toISOString() }
-          // An empty list is saved as [] so single-season shows aren't re-checked every time.
-          if (m) change.seasons = m.seasons
-          if (m?.airing_status) change.airing_status = m.airing_status
-          if (m?.next_episode_at) change.next_episode_at = m.next_episode_at
-          if (m?.total_episodes) change.total_episodes = m.total_episodes
-          if (m?.anilist_id) change.anilist_id = m.anilist_id
-          if (m?.latest_episode) change.latest_episode = m.latest_episode
-          const res = await requireDb().from(TABLE).update(change).eq('id', r.id).select(COLUMNS).single()
-          return res.data
-        }
-      })
-      return send(res, 200, updated.filter(Boolean))
+      const waiting = await waitingForRelease(now, 2 * 3600_000)
+      const due = [...new Map([...dueAiring, ...(staleSeasons.data ?? []), ...waiting].map((r) => [r.id, r])).values()].slice(0, 40)
+      const updated = await recheck(due, now)
+      return send(res, 200, updated)
+    }
+
+    // The extension asks hourly: re-check anime waiting for their release, and hand back each newly
+    // released one once (it shows a desktop notification for it).
+    if (path === '/releases/check' && method === 'POST') {
+      const now = new Date()
+      await recheck(await waitingForRelease(now, 30 * 60_000), now)
+      const { data, error } = await requireDb()
+        .from(TABLE)
+        .select(COLUMNS)
+        .eq('notify_release', true)
+        .not('released_at', 'is', null)
+        .is('notified_at', null)
+      if (error) throw dbError(error)
+      const fresh = (data ?? []) as unknown as AnimeRow[]
+      if (fresh.length) {
+        await requireDb().from(TABLE).update({ notified_at: now.toISOString() }).in('id', fresh.map((x) => x.id))
+      }
+      return send(res, 200, { released: fresh.map((x) => ({ id: x.id, title: x.title, url: x.url, thumbnail_url: x.thumbnail_url })) })
     }
 
     if (path === '/anime' && method === 'POST') {
       const row = clean(await readJson(req))
       if (!row.title || !row.url) throw new HttpError(400, 'Title and link are required')
       if (row.archived) row.archived_at = new Date().toISOString()
+      if (!('notify_release' in row) && row.latest_episode === 0) row.notify_release = true
       const { data, error } = await requireDb().from(TABLE).insert(row).select(COLUMNS).single()
       if (error) throw dbError(error)
       return send(res, 201, data)
@@ -408,11 +427,73 @@ export function createApi(env: Env) {
 
   /** Adds the anime at a watch link with everything auto-detected; returns the existing card if it's already tracked. */
   /**
+   * The show's other seasons / movies that the site lists but nothing can be played yet (a movie in cinemas,
+   * an announced season). With `add`, each becomes its own Waiting card (Plan to watch, release alert on).
+   */
+  async function findUpcoming(row: AnimeRow, add: boolean) {
+    let seasons = row.seasons
+    if (!seasons) {
+      const m = await fetchMetadata(row.url).catch(() => null)
+      seasons = m?.seasons ?? []
+    }
+    const mine = await requireDb().from(TABLE).select('url,seasons')
+    if (mine.error) throw dbError(mine.error)
+    const tracked = new Set((mine.data ?? []).map((x) => animeKey(String(x.url))))
+    const candidates = seasons.filter((e) => !tracked.has(animeKey(e.url))).slice(0, 20)
+    const checked = await mapLimit(candidates, 4, async (e) => ({ e, latest: await watchableEpisodes(e.url) }))
+    const notOut = checked.filter((c) => c.latest === 0).map((c) => c.e)
+    const out: { label: string; title: string | null; url: string; card_id: string | null }[] = []
+    for (const e of notOut) {
+      let card_id: string | null = null
+      if (add) {
+        const { row: card } = await quickAdd(e.url, e.title ?? '', 'plan', true).catch(() => ({ row: null as AnimeRow | null }))
+        card_id = card?.id ?? null
+      }
+      out.push({ label: e.label, title: e.title ?? null, url: canonicalUrl(e.url), card_id })
+    }
+    return out
+  }
+
+  /** Cards with "notify me when it's out" on that haven't been released yet, not checked within `everyMs`. */
+  async function waitingForRelease(now: Date, everyMs: number): Promise<CheckRow[]> {
+    const since = new Date(now.getTime() - everyMs).toISOString()
+    const { data, error } = await requireDb()
+      .from(TABLE)
+      .select(CHECK_FIELDS)
+      .eq('notify_release', true)
+      .is('released_at', null)
+      .or(`airing_checked_at.is.null,airing_checked_at.lt.${since}`)
+      .limit(20)
+    if (error) throw dbError(error)
+    return (data ?? []) as unknown as CheckRow[]
+  }
+
+  /** Re-reads each anime's page and saves what changed; marks the release the moment something is watchable. */
+  async function recheck(rows: CheckRow[], now: Date) {
+    const updated = await mapLimit(rows, 5, async (r) => {
+      const m = await fetchMetadata(r.url).catch(() => null)
+      const change: Record<string, unknown> = { airing_checked_at: now.toISOString() }
+      // An empty list is saved as [] so single-season shows aren't re-checked every time.
+      if (m) change.seasons = m.seasons
+      if (m?.airing_status) change.airing_status = m.airing_status
+      if (m?.next_episode_at) change.next_episode_at = m.next_episode_at
+      if (m?.total_episodes) change.total_episodes = m.total_episodes
+      if (m?.anilist_id) change.anilist_id = m.anilist_id
+      if (m && m.latest_episode != null) change.latest_episode = m.latest_episode
+      if (r.notify_release && !r.released_at && m?.latest_episode && m.latest_episode > 0) change.released_at = now.toISOString()
+      const res = await requireDb().from(TABLE).update(change).eq('id', r.id).select(COLUMNS).single()
+      return res.data
+    })
+    return updated.filter(Boolean)
+  }
+
+  /**
    * Adds the anime at a watch link with everything auto-detected; returns the existing card if that exact
    * page is already tracked. With `asSeparateSeason`, another season of a show you already follow gets its
    * own card (scheduling Season 3 while you're on Season 2) instead of being treated as the same card.
    */
-  async function quickAdd(pageUrl: string, pageTitle: string, forceStatus?: 'plan', asSeparateSeason = false) {
+  async function quickAdd(rawUrl: string, pageTitle: string, forceStatus?: 'plan', asSeparateSeason = false) {
+    const pageUrl = canonicalUrl(rawUrl)
     const key = animeKey(pageUrl)
     if (!key || !/^https?:\/\//i.test(pageUrl)) throw new HttpError(400, 'Invalid link')
     const existing = await requireDb().from(TABLE).select(COLUMNS)
@@ -437,6 +518,7 @@ export function createApi(env: Env) {
       anilist_id: m.anilist_id,
       seasons: m.seasons.length ? m.seasons : null,
       latest_episode: m.latest_episode,
+      notify_release: m.latest_episode === 0,
       status: forceStatus ?? (ep && ep > 0 ? 'watching' : 'plan'),
     }
     const ins = await requireDb().from(TABLE).insert(row).select(COLUMNS).single()
@@ -481,6 +563,17 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out
 }
 
+const CHECK_FIELDS = 'id,url,next_episode_at,airing_checked_at,latest_episode,notify_release,released_at'
+interface CheckRow {
+  id: string
+  url: string
+  next_episode_at: string | null
+  airing_checked_at: string | null
+  latest_episode: number | null
+  notify_release: boolean
+  released_at: string | null
+}
+
 interface AnimeRow {
   id: string
   url: string
@@ -493,6 +586,7 @@ interface AnimeRow {
   airing_status: string | null
   seasons: SeasonEntry[] | null
   latest_episode: number | null
+  thumbnail_url?: string | null
 }
 
 function cleanSeasons(v: unknown): SeasonEntry[] | null {
@@ -537,7 +631,7 @@ function clean(body: Record<string, unknown>) {
   for (const k of EDITABLE) {
     if (!(k in body)) continue
     const v = body[k]
-    if (k === 'is_favorite' || k === 'archived') out[k] = !!v
+    if (k === 'is_favorite' || k === 'archived' || k === 'notify_release') out[k] = !!v
     else if (k in INT_FIELDS) {
       const [min, label] = INT_FIELDS[k]
       if (v === null || v === undefined || v === '') out[k] = null
@@ -569,13 +663,26 @@ function clean(body: Record<string, unknown>) {
       if ((k === 'url' || k === 'thumbnail_url') && s && !/^https?:\/\//i.test(s)) {
         throw new HttpError(400, `${k === 'url' ? 'Link' : 'Thumbnail'} must start with http:// or https://`)
       }
-      out[k] = s || (k === 'title' || k === 'url' ? s : null)
+      out[k] = k === 'url' ? canonicalUrl(s) : s || (k === 'title' ? s : null)
     }
   }
   return out
 }
 
-async function fetchMetadata(raw: string) {
+/** Newest watchable episode of a page, reading only its episode list (0 = listed but not out yet). */
+async function watchableEpisodes(url: string): Promise<number | null> {
+  const r = await fetch(canonicalUrl(url), {
+    headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(12000),
+  }).catch(() => null)
+  if (!r?.ok) return null
+  return latestEpisode(r.url, (await r.text()).slice(0, 1_500_000)).catch(() => null)
+}
+
+async function fetchMetadata(rawUrl: string) {
+  // Re:ANIME info pages carry no episode list; read the watch page instead.
+  const raw = canonicalUrl(rawUrl)
   let target: URL
   try {
     target = new URL(raw)
@@ -686,6 +793,9 @@ function seasonSwitchChange(row: { season: number | null; kind: string; seasons:
     anilist_id: m.anilist_id,
     seasons: m.seasons.length ? m.seasons : row.seasons,
     latest_episode: m.latest_episode,
+    notify_release: m.latest_episode === 0,
+    released_at: null,
+    notified_at: null,
     status: 'watching',
     archived: false,
     archived_at: null,

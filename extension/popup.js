@@ -103,6 +103,26 @@ async function refresh() {
   render(state, tab)
 }
 
+async function showReleaseStatus() {
+  const { lastReleaseCheck: c } = await chrome.storage.local.get('lastReleaseCheck')
+  const el = document.getElementById('release-status')
+  if (!c) return
+  const when = new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  el.textContent = c.error
+    ? `Last check at ${when} failed: ${c.error === 'offline' ? "can't reach your watchlist" : c.error === 'password' ? 'wrong password' : c.error}`
+    : `Last checked at ${when} · ${c.found ? `${c.found} new release${c.found > 1 ? 's' : ''}` : 'nothing new yet'}`
+}
+
+document.getElementById('check-releases').addEventListener('click', async (e) => {
+  const btn = e.currentTarget
+  btn.disabled = true
+  btn.textContent = 'Checking…'
+  await chrome.runtime.sendMessage({ type: 'check-releases' })
+  await showReleaseStatus()
+  btn.disabled = false
+  btn.textContent = 'Check now'
+})
+
 async function init() {
   const { server = DEFAULT_SERVER, password = '' } = await chrome.storage.local.get(['server', 'password'])
   document.getElementById('server').value = server
@@ -128,4 +148,5 @@ async function init() {
   await refresh()
 }
 
+void showReleaseStatus()
 init()
