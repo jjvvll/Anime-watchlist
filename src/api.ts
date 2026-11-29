@@ -1,0 +1,131 @@
+import type { SeasonEntry } from './seasons.ts'
+
+export type Status = 'plan' | 'watching' | 'completed' | 'dropped'
+export type Kind = 'weekly' | 'series'
+export type AiringStatus = 'airing' | 'finished' | 'upcoming'
+
+export interface Anime {
+  id: string
+  title: string
+  url: string
+  thumbnail_url: string | null
+  is_favorite: boolean
+  status: Status
+  notes: string | null
+  season: number | null
+  episode: number | null
+  total_episodes: number | null
+  kind: Kind
+  archived: boolean
+  archived_at: string | null
+  next_episode_at: string | null
+  airing_status: AiringStatus | null
+  anilist_id: number | null
+  seasons: SeasonEntry[] | null
+  latest_episode: number | null
+  created_at: string
+  updated_at: string
+}
+
+export type AnimeInput = Partial<
+  Pick<
+    Anime,
+    | 'title' | 'url' | 'thumbnail_url' | 'is_favorite' | 'status' | 'notes' | 'season' | 'episode'
+    | 'total_episodes' | 'kind' | 'archived' | 'next_episode_at' | 'airing_status' | 'anilist_id' | 'latest_episode'
+  >
+>
+
+export interface Metadata {
+  title: string | null
+  thumbnail: string | null
+  season: number | null
+  episode: number | null
+  kind: Kind | null
+  airing_status: AiringStatus | null
+  next_episode_at: string | null
+  total_episodes: number | null
+  anilist_id: number | null
+  latest_episode: number | null
+}
+
+export const STATUS_LABELS: Record<Status, string> = {
+  plan: 'Plan to watch',
+  watching: 'Watching',
+  completed: 'Completed',
+  dropped: 'Dropped',
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    credentials: 'same-origin',
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status})`)
+  return body as T
+}
+
+export const api = {
+  session: () => call<{ authed: boolean; passwordRequired: boolean; configured: boolean }>('/session'),
+  login: (password: string) => call('/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  logout: () => call('/logout', { method: 'POST' }),
+  list: () => call<Anime[]>('/anime'),
+  refreshAiring: () => call<Anime[]>('/refresh-airing', { method: 'POST' }),
+  create: (a: AnimeInput) => call<Anime>('/anime', { method: 'POST', body: JSON.stringify(a) }),
+  update: (id: string, a: AnimeInput) =>
+    call<Anime>(`/anime/${id}`, { method: 'PATCH', body: JSON.stringify(a) }),
+  remove: (id: string) => call(`/anime/${id}`, { method: 'DELETE' }),
+  switchSeason: (id: string, url: string) =>
+    call<Anime>(`/anime/${id}/switch-season`, { method: 'POST', body: JSON.stringify({ url }) }),
+  metadata: (url: string) => call<Metadata>(`/metadata?url=${encodeURIComponent(url)}`),
+}
+
+export function siteName(url: string) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '')
+    if (host.includes('anikoto')) return 'Anikoto'
+    if (host.includes('reanime')) return 'Re:ANIME'
+    return host
+  } catch {
+    return ''
+  }
+}
+
+// ---- Other saved links ----
+export interface SavedLink {
+  id: string
+  url: string
+  title: string
+  summary: string | null
+  image_url: string | null
+  site_name: string | null
+  category: string | null
+  notes: string | null
+  is_favorite: boolean
+  created_at: string
+  updated_at: string
+}
+export type LinkInput = Partial<Pick<SavedLink, 'url' | 'title' | 'summary' | 'image_url' | 'site_name' | 'category' | 'notes' | 'is_favorite'>>
+export interface LinkPreview {
+  title: string | null
+  summary: string | null
+  image_url: string | null
+  site_name: string | null
+}
+
+export const linksApi = {
+  list: () => call<SavedLink[]>('/links'),
+  create: (l: LinkInput) => call<SavedLink>('/links', { method: 'POST', body: JSON.stringify(l) }),
+  update: (id: string, l: LinkInput) => call<SavedLink>(`/links/${id}`, { method: 'PATCH', body: JSON.stringify(l) }),
+  remove: (id: string) => call(`/links/${id}`, { method: 'DELETE' }),
+  preview: (url: string) => call<LinkPreview>(`/link-preview?url=${encodeURIComponent(url)}`),
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <span class="brand"><span class="star">★</span> Watchlist</span>
+      <a id="open" href="#" title="Open your watchlist">Open ↗</a>
+    </header>
+
+    <section id="status" class="card">
+      <p class="muted">Checking…</p>
+    </section>
+
+    <details id="settings-box">
+      <summary>Settings</summary>
+      <form id="settings">
+        <label>
+          Watchlist address
+          <input id="server" type="url" placeholder="http://127.0.0.1:5173" />
+        </label>
+        <label>
+          Site password <small>(your SITE_PASSWORD)</small>
+          <input id="password" type="password" autocomplete="off" />
+        </label>
+        <button type="submit">Save</button>
+        <span id="saved" class="muted" hidden>Saved ✓</span>
+      </form>
+    </details>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
