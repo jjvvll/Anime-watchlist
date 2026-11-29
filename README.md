@@ -54,3 +54,13 @@ Each card follows the whole show. The app reads the show's season list from Anik
 - **Season picker** on the card: shows every season, and picking one moves the card there.
 - **▶ Season done — start …** appears once you reach the last episode or set the status to Completed. Movies, OVAs and specials are skipped when working out the next season.
 - **With the extension:** open the next season on the site and keep watching, and the card moves to that season by itself. If you reach the final episode and there's no next season, it's marked Completed.
+
+## Deploying to Vercel
+
+The API runs as one Vercel function (`api/handler.js`, built from `server/` into `server-dist/` by `npm run build`). `vercel.json` sends every `/api/*` request to it.
+
+1. In Vercel, open the project → **Settings → Environment Variables** and add the same values as `.env.local`: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SITE_PASSWORD` and `AUTH_SECRET`.
+2. Push to GitHub, or redeploy. Vercel runs `npm run build` and serves `dist/`.
+3. To use the extension with the online site, put your `https://…vercel.app` address in its **Settings**.
+
+Local development is unchanged: `npm run dev` still serves the API itself.

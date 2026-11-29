@@ -1,9 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Watchlist Tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Saves the episode you're watching on Anikoto and Re:ANIME to your personal watchlist.",
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "*://anikototv.bz/*",
     "*://*.anikototv.bz/*",
@@ -11,9 +13,12 @@
     "*://reanime.cz/*",
     "*://*.reanime.cz/*",
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "https://*.vercel.app/*"
   ],
-  "background": { "service_worker": "service-worker.js" },
+  "background": {
+    "service_worker": "service-worker.js"
+  },
   "content_scripts": [
     {
       "matches": [
@@ -23,9 +28,14 @@
         "*://reanime.cz/*",
         "*://*.reanime.cz/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
-  "action": { "default_popup": "popup.html", "default_title": "Watchlist Tracker" }
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Watchlist Tracker"
+  }
 }

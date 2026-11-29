@@ -90,7 +90,7 @@ export function createApi(env: Env) {
       if (!password || safeEqual(String(body.password ?? ''), password)) {
         res.setHeader(
           'Set-Cookie',
-          `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 90}`,
+          `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${60 * 60 * 24 * 90}${secure(req)}`,
         )
         return send(res, 200, { ok: true })
       }
@@ -98,7 +98,7 @@ export function createApi(env: Env) {
       throw new HttpError(401, 'Wrong password')
     }
     if (path === '/logout' && method === 'POST') {
-      res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`)
+      res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure(req)}`)
       return send(res, 200, { ok: true })
     }
 
@@ -683,6 +683,11 @@ function decodeEntities(s: string) {
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
 }
 
+/** Online (HTTPS, e.g. Vercel) the login cookie is marked Secure; locally (plain http) it can't be. */
+function secure(req: IncomingMessage) {
+  return req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
+}
+
 function parseCookies(header?: string) {
   const out: Record<string, string> = {}
   for (const part of header?.split(';') ?? []) {
@@ -699,6 +704,19 @@ function safeEqual(a: string, b: string) {
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  // On Vercel the body may already have been read (see server/vercel.ts).
+  const pre = (req as IncomingMessage & { preParsedBody?: unknown }).preParsedBody
+  if (pre !== undefined) {
+    if (pre && typeof pre === 'object' && !Buffer.isBuffer(pre)) return pre as Record<string, unknown>
+    const text = Buffer.isBuffer(pre) ? pre.toString('utf8') : String(pre ?? '')
+    if (!text) return {}
+    try {
+      const v = JSON.parse(text)
+      return v && typeof v === 'object' ? v : {}
+    } catch {
+      throw new HttpError(400, 'Invalid JSON')
+    }
+  }
   const chunks: Buffer[] = []
   let size = 0
   for await (const c of req) {
