@@ -169,8 +169,8 @@ function Watchlist({
   onLogout: () => void
 }) {
   const [query, setQuery] = useState('')
-  // Open on what you're currently watching; the other statuses are one click away.
-  const [filter, setFilter] = useState<Filter>('watching')
+  // Open on Weekly (what's airing now); the other filters are one click away.
+  const [filter, setFilter] = useState<Filter>('weekly')
   const [editing, setEditing] = useState<Anime | 'new' | null>(null)
   const [toast, setToast] = useState('')
   const [now, setNow] = useState(() => Date.now())
