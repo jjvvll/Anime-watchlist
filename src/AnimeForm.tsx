@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { api, STATUS_LABELS, type AiringStatus, type Anime, type AnimeInput, type Kind, type Status } from './api.ts'
-import { episodeFromUrl } from './episode.ts'
+import { animeKey, episodeFromUrl } from './episode.ts'
+import type { SeasonEntry } from './seasons.ts'
 import { fromLocalInput, toLocalInput } from './airing.ts'
 
 export function AnimeForm({
@@ -28,6 +29,8 @@ export function AnimeForm({
   const [airing, setAiring] = useState<AiringStatus | null>(initial?.airing_status ?? null)
   const [anilistId, setAnilistId] = useState<number | null>(initial?.anilist_id ?? null)
   const [latest, setLatest] = useState<number | null>(initial?.latest_episode ?? null)
+  // Every season the site lists for this show, so you can add a specific one (e.g. schedule Season 3).
+  const [seasonList, setSeasonList] = useState<SeasonEntry[]>(initial?.seasons ?? [])
   const [fetching, setFetching] = useState(false)
   const [fetchMsg, setFetchMsg] = useState('')
   const [saving, setSaving] = useState(false)
@@ -62,6 +65,7 @@ export function AnimeForm({
       if (m.airing_status) setAiring(m.airing_status)
       if (m.anilist_id) setAnilistId(m.anilist_id)
       if (m.latest_episode != null) setLatest(m.latest_episode)
+      if (m.seasons.length) setSeasonList(m.seasons)
 
       const found = [
         m.title && 'title',
@@ -140,6 +144,34 @@ export function AnimeForm({
         </div>
         {fetchMsg && <small className="hint">{fetchMsg}</small>}
       </label>
+
+      {!initial && seasonList.length > 1 && (
+        <label className="field">
+          <span>Which season?</span>
+          <select
+            value={seasonList.findIndex((x) => animeKey(x.url) === animeKey(url))}
+            onChange={(e) => {
+              const pick = seasonList[Number(e.target.value)]
+              if (!pick) return
+              // Start the chosen season fresh: its own title, poster, episode count and airing info.
+              setEpisode('')
+              setSeason('')
+              setTotal('')
+              setNextAt('')
+              setUrl(pick.url)
+              void autofill(pick.url, true)
+            }}
+          >
+            {seasonList.findIndex((x) => animeKey(x.url) === animeKey(url)) < 0 && <option value={-1}>Choose a season…</option>}
+            {seasonList.map((x, i) => (
+              <option key={x.url} value={i}>
+                {x.label}{x.year ? ` (${x.year})` : ''}
+              </option>
+            ))}
+          </select>
+          <small className="hint">Pick any season to add that one, e.g. set it to Plan to watch to schedule it.</small>
+        </label>
+      )}
 
       <div className="field">
         <span className="field-label">Type</span>

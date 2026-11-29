@@ -37,6 +37,9 @@ alter table public.anime_watchlist add column if not exists airing_checked_at ti
 -- Newest episode out on the site (subbed), so the app can show what you haven't watched yet.
 alter table public.anime_watchlist add column if not exists latest_episode integer;
 
+-- Your own order for the Watching list (Rearrange); empty = newest first.
+alter table public.anime_watchlist add column if not exists position double precision;
+
 -- All seasons of the show (from the site), so one card can follow the show season by season.
 alter table public.anime_watchlist add column if not exists seasons jsonb;
 

@@ -48,7 +48,7 @@ function render(state, tab) {
       ),
     )
     if (state.finale && state.nextSeason) {
-      statusEl.append(el('p', { className: 'next', textContent: `🎉 Last episode! Next up: ${state.nextSeason.label} — open it and the card follows.` }))
+      statusEl.append(el('p', { className: 'next', textContent: `🎉 Last episode — marked as completed. Next up: ${state.nextSeason.label}; open it and the card follows.` }))
     } else if (state.finale) {
       statusEl.append(el('p', { className: 'next', textContent: '🎉 Last episode — marked as completed.' }))
     }

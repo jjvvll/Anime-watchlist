@@ -25,7 +25,27 @@ function watchUrl(a: Anime) {
 
 type View = 'anime' | 'links' | 'discover'
 type Phase = 'loading' | 'login' | 'setup' | 'update' | 'ready' | 'error'
-type Filter = 'all' | Status
+type Filter = 'all' | 'favorites' | 'weekly' | 'watching' | 'scheduled' | 'completed' | 'dropped'
+const FILTERS: { id: Filter; label: string; title: string }[] = [
+  { id: 'all', label: 'All', title: 'Everything, with scheduled seasons and the archive' },
+  { id: 'favorites', label: 'Favorites', title: 'Anime you starred' },
+  { id: 'weekly', label: 'Weekly', title: 'Shows still airing' },
+  { id: 'watching', label: 'Watching', title: 'Finished / older series you are in the middle of' },
+  { id: 'scheduled', label: 'Scheduled', title: 'Seasons you plan to watch' },
+  { id: 'completed', label: 'Completed', title: 'Finished, including archived weeklies' },
+  { id: 'dropped', label: 'Dropped', title: 'Shows you stopped' },
+]
+function inFilter(a: Anime, f: Filter) {
+  switch (f) {
+    case 'all': return true
+    case 'favorites': return a.is_favorite
+    case 'weekly': return a.kind === 'weekly' && !a.archived && a.status !== 'dropped'
+    case 'watching': return a.kind !== 'weekly' && a.status === 'watching' && !a.archived
+    case 'scheduled': return a.status === 'plan' && !a.archived
+    case 'completed': return a.status === 'completed' || a.archived
+    case 'dropped': return a.status === 'dropped'
+  }
+}
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>('loading')
@@ -108,7 +128,7 @@ function Login({ onDone }: { onDone: () => void }) {
         }}
       >
         <h1 className="brand">
-          <span className="brand-mark">★</span> Watchlist
+          <img className="brand-mark" src="/favicon.svg" alt="" /> Watchlist
         </h1>
         <label className="field">
           <span>Password</span>
@@ -143,6 +163,9 @@ function Watchlist({
   const [view, setView] = useState<View>(() => (location.hash === '#links' ? 'links' : location.hash === '#discover' ? 'discover' : 'anime'))
   const [linkAddSignal, setLinkAddSignal] = useState(0)
   const [showAllWeekly, setShowAllWeekly] = useState(() => localStorage.getItem('weekly-view-all') === '1')
+  // Rearrange mode for the Watching list (only there, and not while searching).
+  const [arrangeOn, setArrangeOn] = useState(false)
+  const [dragId, setDragId] = useState<string | null>(null)
   useEffect(() => localStorage.setItem('weekly-view-all', showAllWeekly ? '1' : '0'), [showAllWeekly])
   const dialogRef = useRef<HTMLDialogElement>(null)
 
@@ -201,27 +224,46 @@ function Watchlist({
   }, [setItems])
 
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: 0, plan: 0, watching: 0, completed: 0, dropped: 0 }
-    for (const a of items) {
-      if (a.archived) continue
-      c.all++
-      c[a.status]++
-    }
+    const c = {} as Record<Filter, number>
+    for (const f of FILTERS) c[f.id] = items.filter((a) => inFilter(a, f.id) && (f.id !== 'all' || !a.archived)).length
     return c
   }, [items])
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return items.filter((a) => (filter === 'all' || a.status === filter) && (!q || a.title.toLowerCase().includes(q)))
+    return items.filter((a) => inFilter(a, filter) && (!q || a.title.toLowerCase().includes(q)))
   }, [items, query, filter])
 
   const sections = useMemo(() => {
     const active = visible.filter((a) => !a.archived)
     const dropTime = (a: Anime) => nextDrop(a.next_episode_at, now)?.getTime() ?? Infinity
     const byDrop = (x: Anime, y: Anime) => dropTime(x) - dropTime(y)
-    const favorites = active.filter((a) => a.is_favorite).sort((x, y) => {
+    // When the newest episode came out: the saved air time if it has passed, else a week before the next one.
+    const releasedAt = (a: Anime) => {
+      if (!a.next_episode_at) return 0
+      const t = new Date(a.next_episode_at).getTime()
+      return t <= now ? t : t - 7 * 24 * 3600_000
+    }
+    // Weekly order: new episodes first (the most recent release on top), then whatever drops soonest.
+    const weeklyOrder = (x: Anime, y: Anime) => {
+      const nx = unwatched(x) > 0, ny = unwatched(y) > 0
+      if (nx !== ny) return nx ? -1 : 1
+      return nx ? releasedAt(y) - releasedAt(x) : byDrop(x, y)
+    }
+    // Your own order (Rearrange); cards never arranged sit on top, newest first.
+    const byPosition = (x: Anime, y: Anime) => {
+      if (x.position == null && y.position == null) return y.created_at.localeCompare(x.created_at)
+      if (x.position == null) return -1
+      if (y.position == null) return 1
+      return x.position - y.position
+    }
+    // "All" and "Favorites" lift favorites into their own section; the other filters keep them in place.
+    const liftFavs = filter === 'all' || filter === 'favorites'
+    const isAll = filter === 'all'
+    const ownScheduled = isAll || filter === 'scheduled'
+    const favorites = (liftFavs ? active.filter((a) => a.is_favorite) : []).sort((x, y) => {
       if (x.kind !== y.kind) return x.kind === 'weekly' ? -1 : 1
-      return x.kind === 'weekly' ? byDrop(x, y) : 0
+      return x.kind === 'weekly' ? weeklyOrder(x, y) : byPosition(x, y)
     })
     const dropsToday = (a: Anime) => {
       const d = a.kind === 'weekly' && a.airing_status !== 'finished' ? nextDrop(a.next_episode_at, now) : null
@@ -229,19 +271,24 @@ function Watchlist({
     }
     // New episodes first (most behind first), then whatever drops soonest.
     const allWeekly = active
-      .filter((a) => !a.is_favorite && a.kind === 'weekly')
-      .sort((x, y) => (unwatched(y) > 0 ? 1 : 0) - (unwatched(x) > 0 ? 1 : 0) || byDrop(x, y))
+      .filter((a) => !(liftFavs && a.is_favorite) && a.kind === 'weekly' && !(ownScheduled && a.status === 'plan'))
+      .sort(weeklyOrder)
     const upNext = allWeekly.filter((a) => unwatched(a) > 0 || dropsToday(a))
-    const weekly = showAllWeekly ? allWeekly : upNext
-    const series = active.filter((a) => !a.is_favorite && a.kind !== 'weekly')
+    // Only "All" trims Weekly to what's new; the Weekly filter shows every airing show.
+    const weekly = showAllWeekly || !isAll ? allWeekly : upNext
+    const series = active
+      .filter((a) => !(liftFavs && a.is_favorite) && a.kind !== 'weekly' && !(ownScheduled && a.status === 'plan'))
+      .sort(byPosition)
+    // Seasons you scheduled (Plan to watch), shown on their own under All.
+    const scheduled = ownScheduled ? active.filter((a) => !(liftFavs && a.is_favorite) && a.status === 'plan') : []
     const archived = visible
       .filter((a) => a.archived)
       .sort((x, y) => (y.archived_at ?? '').localeCompare(x.archived_at ?? ''))
     const today = active.filter(dropsToday).length
     const newCount = active.filter((a) => a.kind === 'weekly' && unwatched(a) > 0).length
     const nextUp = allWeekly.filter((a) => !upNext.includes(a)).sort(byDrop)[0] ?? null
-    return { favorites, weekly, allWeekly, upNext, nextUp, series, archived, today, newCount }
-  }, [visible, now, showAllWeekly])
+    return { favorites, weekly, allWeekly, upNext, nextUp, series, scheduled, archived, today, newCount, isAll }
+  }, [visible, now, showAllWeekly, filter])
 
   const patch = async (a: Anime, change: AnimeInput, message?: string) => {
     const before = items
@@ -302,7 +349,41 @@ function Watchlist({
     }
   }
 
+  const scheduleSeason = async (s: { url: string; label: string }) => {
+    setToast(`Scheduling ${s.label}…`)
+    try {
+      const row = await api.schedule(s.url)
+      setItems((xs) => (xs.some((x) => x.id === row.id) ? xs : [row, ...xs]))
+      setToast(row.already ? `"${row.title}" is already in your list` : `Scheduled "${row.title}" — find it under Scheduled`)
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : 'Could not schedule')
+    }
+  }
+
+  const canArrange = filter === 'watching' && !query.trim()
+  const arranging = arrangeOn && canArrange
+
+  /** Moves one card to a new place in the Watching list and saves the whole order. */
+  const moveTo = async (id: string, to: number) => {
+    const ids = sections.series.map((x) => x.id)
+    const from = ids.indexOf(id)
+    if (from < 0) return
+    const target = Math.max(0, Math.min(ids.length - 1, to))
+    if (target === from) return
+    ids.splice(from, 1)
+    ids.splice(target, 0, id)
+    const before = items
+    setItems((xs) => xs.map((x) => (ids.includes(x.id) ? { ...x, position: ids.indexOf(x.id) } : x)))
+    try {
+      await api.reorder(ids)
+    } catch (e) {
+      setItems(before)
+      setToast(e instanceof Error ? e.message : 'Could not save the order')
+    }
+  }
+
   const cardProps = {
+    onSchedule: scheduleSeason,
     onSwitchSeason: switchSeason,
     onCompleteAll: completeAll,
     now,
@@ -310,13 +391,13 @@ function Watchlist({
     onEdit: (a: Anime) => setEditing(a),
     onDelete: remove,
   }
-  const activeCount = sections.favorites.length + sections.weekly.length + sections.series.length
+  const activeCount = sections.favorites.length + sections.allWeekly.length + sections.series.length + sections.scheduled.length
 
   return (
     <div className="app">
       <header className="topbar">
         <h1 className="brand">
-          <span className="brand-mark">★</span> Watchlist
+          <img className="brand-mark" src="/favicon.svg" alt="" /> Watchlist
         </h1>
         <nav className="tabs" role="tablist" aria-label="Sections">
           <button role="tab" aria-selected={view === 'anime'} className={view === 'anime' ? 'on' : ''} onClick={() => switchView('anime')}>
@@ -356,15 +437,16 @@ function Watchlist({
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className="chips" role="tablist" hidden={view !== 'anime'}>
-          {(['all', 'plan', 'watching', 'completed', 'dropped'] as Filter[]).map((f) => (
+          {FILTERS.map((f) => (
             <button
-              key={f}
+              key={f.id}
               role="tab"
-              aria-selected={filter === f}
-              className={`chip ${filter === f ? 'on' : ''}`}
-              onClick={() => setFilter(f)}
+              aria-selected={filter === f.id}
+              className={`chip ${filter === f.id ? 'on' : ''}`}
+              onClick={() => setFilter(f.id)}
+              title={f.title}
             >
-              {f === 'all' ? 'All' : STATUS_LABELS[f]} <span className="count">{counts[f]}</span>
+              {f.id === 'favorites' ? '★ ' : ''}{f.label} <span className="count">{counts[f.id]}</span>
             </button>
           ))}
         </div>
@@ -414,15 +496,17 @@ function Watchlist({
           {sections.allWeekly.length > 0 && (
             <section className="section weekly">
               <h2 className="section-title">
-                📅 Weekly <span className="count">{sections.allWeekly.length}</span>
+                Weekly <span className="count">{sections.allWeekly.length}</span>
                 <span className="section-sub">
-                  {showAllWeekly ? 'all airing shows · new episodes first' : 'new episodes you haven’t watched · and what drops today'}
+                  {showAllWeekly || !sections.isAll ? 'all airing shows · new episodes first' : 'new episodes you haven’t watched · and what drops today'}
                 </span>
                 {sections.newCount > 0 && <span className="new-pill">{sections.newCount} with new episodes</span>}
                 {sections.today > 0 && <span className="today-pill">{sections.today} dropping today</span>}
-                <button className="view-all" onClick={() => setShowAllWeekly((v) => !v)} aria-pressed={showAllWeekly}>
-                  {showAllWeekly ? 'Show only new' : `View all (${sections.allWeekly.length})`}
-                </button>
+                {sections.isAll && (
+                  <button className="view-all" onClick={() => setShowAllWeekly((v) => !v)} aria-pressed={showAllWeekly}>
+                    {showAllWeekly ? 'Show only new' : `View all (${sections.allWeekly.length})`}
+                  </button>
+                )}
               </h2>
               {sections.weekly.length > 0 ? (
                 <div className="grid">
@@ -456,21 +540,68 @@ function Watchlist({
           {sections.series.length > 0 && (
             <section className="section">
               <h2 className="section-title">
-                📺 Finished / older <span className="count">{sections.series.length}</span>
-                <span className="section-sub">all episodes out · watch at your own pace</span>
+                {filter === 'watching' ? 'Watching' : 'Finished / older'} <span className="count">{sections.series.length}</span>
+                <span className="section-sub">
+                  {arranging ? 'drag a card, or use the arrows, to put them in your order' : filter === 'watching' ? 'in your order' : 'all episodes out · watch at your own pace'}
+                </span>
+                {filter === 'watching' && (
+                  <button
+                    className="view-all"
+                    onClick={() => setArrangeOn((v) => !v)}
+                    aria-pressed={arranging}
+                    disabled={!canArrange}
+                    title={canArrange ? 'Put the Watching list in your own order' : 'Clear the search to rearrange'}
+                  >
+                    {arranging ? '✓ Done' : '↕ Rearrange'}
+                  </button>
+                )}
+              </h2>
+              <div className={`grid ${arranging ? 'is-arranging' : ''}`}>
+                {sections.series.map((a, i) => (
+                  <Card
+                    key={a.id}
+                    anime={a}
+                    {...cardProps}
+                    arrange={
+                      arranging
+                        ? {
+                            index: i,
+                            count: sections.series.length,
+                            dragging: dragId === a.id,
+                            onMove: (to: number) => void moveTo(a.id, to),
+                            onDragStart: () => setDragId(a.id),
+                            onDragEnd: () => setDragId(null),
+                            onDropHere: () => {
+                              if (dragId && dragId !== a.id) void moveTo(dragId, i)
+                              setDragId(null)
+                            },
+                          }
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {sections.scheduled.length > 0 && (
+            <section className="section">
+              <h2 className="section-title">
+                Scheduled <span className="count">{sections.scheduled.length}</span>
+                <span className="section-sub">seasons you plan to watch next</span>
               </h2>
               <div className="grid">
-                {sections.series.map((a) => (
-                  <Card key={a.id} anime={a} {...cardProps} />
+                {sections.scheduled.map((a) => (
+                  <Card key={a.id} anime={a} showKind {...cardProps} />
                 ))}
               </div>
             </section>
           )}
 
           {sections.archived.length > 0 && (
-            <details className="section archive">
+            <details className="section archive" open={filter === 'completed' || undefined}>
               <summary className="section-title">
-                🗄 Archive <span className="count">{sections.archived.length}</span>
+                Archive <span className="count">{sections.archived.length}</span>
                 <span className="section-sub">weeklies you've finished</span>
               </summary>
               <div className="grid">
@@ -509,6 +640,8 @@ function Card({
   onDelete,
   onSwitchSeason,
   onCompleteAll,
+  onSchedule,
+  arrange,
 }: {
   anime: Anime
   now: number
@@ -518,7 +651,18 @@ function Card({
   onDelete: (a: Anime) => void
   onSwitchSeason: (a: Anime, url: string) => void
   onCompleteAll: (a: Anime) => void
+  onSchedule: (s: { url: string; label: string }) => void
+  arrange?: {
+    index: number
+    count: number
+    dragging: boolean
+    onMove: (to: number) => void
+    onDragStart: () => void
+    onDragEnd: () => void
+    onDropHere: () => void
+  }
 }) {
+  const [dropTarget, setDropTarget] = useState(false)
   // Remember which URL failed, so editing the thumbnail link automatically retries.
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
   const showImg = a.thumbnail_url && brokenUrl !== a.thumbnail_url
@@ -543,18 +687,44 @@ function Card({
 
   const stepEpisode = (d: number) => {
     const ep = Math.max(a.episode == null ? (d > 0 ? 1 : 0) : a.episode + d, 0)
-    onPatch(a, {
-      episode: ep,
-      url: ep > 0 ? urlForEpisode(a.url, ep) : a.url,
-      ...(a.status === 'plan' && ep > 0 ? { status: 'watching' as Status } : {}),
-    })
+    const finished = d > 0 && !!a.total_episodes && ep >= a.total_episodes && a.airing_status !== 'airing'
+    const status: Status | undefined = finished
+      ? 'completed'
+      : a.status === 'plan' && ep > 0
+        ? 'watching'
+        : a.status === 'completed' && d < 0 && a.total_episodes && ep < a.total_episodes
+          ? 'watching' // stepped back from the finale: not finished after all
+          : undefined
+    onPatch(
+      a,
+      { episode: ep, url: ep > 0 ? urlForEpisode(a.url, ep) : a.url, ...(status ? { status } : {}) },
+      finished && a.status !== 'completed' ? `"${a.title}" finished — moved to Completed` : undefined,
+    )
   }
 
   const archive = () =>
     onPatch(a, { archived: true, ...(a.status !== 'dropped' ? { status: 'completed' as Status } : {}) }, `Archived "${a.title}"`)
 
   return (
-    <article className={`card ${a.is_favorite ? 'is-fav' : ''} status-${a.status} ${a.archived ? 'is-archived' : ''}`}>
+    <article
+      className={`card ${a.is_favorite ? 'is-fav' : ''} status-${a.status} ${a.archived ? 'is-archived' : ''} ${arrange ? 'arranging' : ''} ${arrange?.dragging ? 'dragging' : ''} ${dropTarget ? 'drop-target' : ''}`}
+      draggable={!!arrange}
+      onDragStart={arrange ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.id); arrange.onDragStart() } : undefined}
+      onDragEnd={arrange ? () => { setDropTarget(false); arrange.onDragEnd() } : undefined}
+      onDragOver={arrange ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (!dropTarget) setDropTarget(true) } : undefined}
+      onDragLeave={arrange ? () => setDropTarget(false) : undefined}
+      onDrop={arrange ? (e) => { e.preventDefault(); setDropTarget(false); arrange.onDropHere() } : undefined}
+    >
+      {arrange && (
+        <div className="arrange-bar" aria-label={`Position ${arrange.index + 1} of ${arrange.count}`}>
+          <span className="arrange-grip" aria-hidden>⠿</span>
+          <span className="arrange-pos">#{arrange.index + 1}</span>
+          <button className="mini-btn" onClick={() => arrange.onMove(0)} disabled={arrange.index === 0} title="Move to the top" aria-label="Move to the top">⤒</button>
+          <button className="mini-btn" onClick={() => arrange.onMove(arrange.index - 1)} disabled={arrange.index === 0} title="Move earlier" aria-label="Move earlier">◀</button>
+          <button className="mini-btn" onClick={() => arrange.onMove(arrange.index + 1)} disabled={arrange.index === arrange.count - 1} title="Move later" aria-label="Move later">▶</button>
+          <button className="mini-btn" onClick={() => arrange.onMove(arrange.count - 1)} disabled={arrange.index === arrange.count - 1} title="Move to the end" aria-label="Move to the end">⤓</button>
+        </div>
+      )}
       <a className="thumb" href={link} target="_blank" rel="noreferrer" title={fresh ? `Watch episode ${nextEp} on ${siteName(a.url)}` : `Open on ${siteName(a.url)}`}>
         {showImg ? (
           <img src={a.thumbnail_url!} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBrokenUrl(a.thumbnail_url)} />
@@ -566,9 +736,8 @@ function Card({
         {a.is_favorite && <span className="fav-ribbon">★ Favorite</span>}
         <span className="site-tag">{siteName(a.url)}</span>
         {showKind && <span className={`kind-tag ${a.kind}`}>{isWeekly ? 'Weekly' : 'Finished'}</span>}
-        {fresh > 0 && <span className="new-tag">{fresh === 1 ? 'NEW EPISODE' : `${fresh} NEW`}</span>}
+        {fresh > 0 && <span className="new-tag">{fresh === 1 ? 'New episode' : `${fresh} new episodes`}</span>}
         {progress && <span className="progress-tag">{progress}</span>}
-        <span className="play">▶ {fresh ? `Watch Ep ${nextEp}` : 'Watch'}</span>
       </a>
       {!showImg && (
         <button className="add-thumb" onClick={() => onEdit(a)}>
@@ -576,33 +745,10 @@ function Card({
         </button>
       )}
       <div className="card-body">
+        {/* Fixed-height slots on top (title, progress) so every card in a row lines up. */}
         <a className="card-title" href={link} target="_blank" rel="noreferrer" title={a.title}>
           {a.title}
         </a>
-
-        {fresh > 0 && (
-          <a className="new-ep" href={link} target="_blank" rel="noreferrer">
-            🔥 {fresh === 1 ? `Ep ${nextEp} is out` : `Eps ${nextEp}–${a.latest_episode} are out`} · <b>Watch Ep {nextEp} →</b>
-          </a>
-        )}
-
-        {isWeekly && !a.archived && (
-          finishedAiring ? (
-            <div className="drop done">✓ Finished airing</div>
-          ) : dropInfo ? (
-            <div className={`drop ${dropInfo.soon ? 'soon' : ''} ${dropInfo.today ? 'today' : ''}`} title={`${dropInfo.every} — next: ${dropInfo.full}`}>
-              <span className="drop-icon" aria-hidden>🕒</span>
-              <span>
-                <b>{dropInfo.when}</b>
-                <small>{dropInfo.every}</small>
-              </span>
-            </div>
-          ) : (
-            <button className="drop unknown" onClick={() => onEdit(a)}>
-              🕒 Air date unknown — set it
-            </button>
-          )
-        )}
 
         <div className="ep-row">
           <span className="ep-label">
@@ -615,85 +761,129 @@ function Card({
             <button className="mini-btn" onClick={() => stepEpisode(1)} title="Next episode — also updates the link" aria-label="Next episode">+</button>
           </div>
         </div>
-        {seasons.length > 1 && (
-          <select
-            className="season-select"
-            aria-label="Season"
-            value={seasonIdx >= 0 ? String(seasonIdx) : ''}
-            onChange={(e) => {
-              const target = seasons[Number(e.target.value)]
-              if (target && confirm(`Move this card to "${target.label}"?
-Your episode will reset to that season's.`)) onSwitchSeason(a, target.url)
-            }}
-            title="All seasons of this anime — pick one to move this card there"
-          >
-            {seasonIdx < 0 && <option value="">Seasons…</option>}
-            {seasons.map((s, i) => (
-              <option key={s.url} value={i}>
-                {s.label}{s.year ? ` (${s.year})` : ''}{i === seasonIdx ? ' — current' : ''}
-              </option>
-            ))}
-          </select>
-        )}
-        {seasonDone && next && (
-          <button className="next-season-btn" onClick={() => onSwitchSeason(a, next.url)} title={next.title ?? next.label}>
-            ▶ Season done — start {next.label}
-          </button>
-        )}
-        {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
-        {canCompleteAll && (
-          <button
-            className="complete-all-btn"
-            onClick={() => {
-              const what = mains.length > 1 ? `all ${mains.length} seasons of "${a.title}"` : `"${a.title}"`
-              if (confirm(`Mark ${what} as completed?${!onLatest && latestMain ? `
-The card moves to ${latestMain.label}, last episode.` : ''}`)) onCompleteAll(a)
-            }}
-            title="Mark the whole anime (every season) as watched"
-          >
-            ✓ {mains.length > 1 ? 'Completed all seasons' : 'Mark as completed'}
-          </button>
-        )}
-        {a.notes && <p className="notes">{a.notes}</p>}
 
-        {isWeekly && !a.archived && (
-          <button className={`archive-btn ${finishedAiring ? 'suggest' : ''}`} onClick={archive} title="Done with this weekly — move it to the archive">
-            ✓ Done · Archive
-          </button>
-        )}
-        {a.archived && (
-          <button className="archive-btn" onClick={() => onPatch(a, { archived: false }, `Restored "${a.title}"`)}>
-            ↩ Restore
-          </button>
-        )}
+        {/* Optional extras: their number varies per anime, so they sit in the middle. */}
+        <div className="card-middle">
+          {fresh > 0 && (
+            <a className="new-ep" href={link} target="_blank" rel="noreferrer">
+              🔥 {fresh === 1 ? `Ep ${nextEp} is out` : `Eps ${nextEp}–${a.latest_episode} are out`} · <b>Watch Ep {nextEp} →</b>
+            </a>
+          )}
 
-        <div className="card-actions">
-          <select
-            className={`status-select s-${a.status}`}
-            value={a.status}
-            aria-label="Status"
-            onChange={(e) => onPatch(a, { status: e.target.value as Status })}
-          >
-            {(Object.keys(STATUS_LABELS) as Status[]).map((s) => (
-              <option key={s} value={s}>
-                {STATUS_LABELS[s]}
-              </option>
-            ))}
-          </select>
-          <button
-            className={`icon-btn star-btn ${a.is_favorite ? 'on' : ''}`}
-            onClick={() => onPatch(a, { is_favorite: !a.is_favorite })}
-            title={a.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
-            aria-pressed={a.is_favorite}
-          >
-            {a.is_favorite ? '★' : '☆'}
-          </button>
-          <button className="icon-btn" onClick={() => onEdit(a)} title="Edit">
-            ✎
-          </button>
-          <button className="icon-btn danger" onClick={() => onDelete(a)} title="Delete">
-            🗑
-          </button>
+          {isWeekly && !a.archived && (
+            finishedAiring ? (
+              <div className="drop done">✓ Finished airing</div>
+            ) : dropInfo ? (
+              <div className={`drop ${dropInfo.soon ? 'soon' : ''} ${dropInfo.today ? 'today' : ''}`} title={`${dropInfo.every} — next: ${dropInfo.full}`}>
+                <span className="drop-icon" aria-hidden>🕒</span>
+                <span>
+                  <b>{dropInfo.when}</b>
+                  <small>{dropInfo.every}</small>
+                </span>
+              </div>
+            ) : (
+              <button className="drop unknown" onClick={() => onEdit(a)}>
+                🕒 Air date unknown — set it
+              </button>
+            )
+          )}
+
+          {seasons.length > 1 && (
+            <select
+              className="season-select"
+              aria-label="Season"
+              value={seasonIdx >= 0 ? `move:${seasonIdx}` : ''}
+              onChange={(e) => {
+                const [action, idx] = e.target.value.split(':')
+                const target = seasons[Number(idx)]
+                if (!target) return
+                if (action === 'plan') onSchedule(target)
+                else if (confirm(`Move this card to "${target.label}"?\nYour episode will reset to that season's.`)) onSwitchSeason(a, target.url)
+              }}
+              title="Move this card to another season, or schedule one for later"
+            >
+              {seasonIdx < 0 && <option value="">Seasons…</option>}
+              <optgroup label="Move this card to">
+                {seasons.map((s, i) => (
+                  <option key={s.url} value={`move:${i}`}>
+                    {s.label}{s.year ? ` (${s.year})` : ''}{i === seasonIdx ? ' — current' : ''}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Plan to watch later (adds a card)">
+                {seasons.map((s, i) =>
+                  i === seasonIdx ? null : (
+                    <option key={`p${s.url}`} value={`plan:${i}`}>
+                      ＋ {s.label}{s.year ? ` (${s.year})` : ''}
+                    </option>
+                  ),
+                )}
+              </optgroup>
+            </select>
+          )}
+          {seasonDone && next && (
+            <button className="next-season-btn" onClick={() => onSwitchSeason(a, next.url)} title={next.title ?? next.label}>
+              ▶ Season done — start {next.label}
+            </button>
+          )}
+          {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
+          {a.notes && <p className="notes" title={a.notes}>{a.notes}</p>}
+        </div>
+
+        {/* Footer pinned to the bottom of the card, so buttons line up across a row. */}
+        <div className="card-footer">
+          {isWeekly && !a.archived && (
+            <button className={`archive-btn ${finishedAiring ? 'suggest' : ''}`} onClick={archive} title="Done with this weekly — move it to the archive">
+              ✓ Done · Archive
+            </button>
+          )}
+          {a.archived && (
+            <button className="archive-btn" onClick={() => onPatch(a, { archived: false }, `Restored "${a.title}"`)}>
+              ↩ Restore
+            </button>
+          )}
+          {canCompleteAll && (
+            <button
+              className="complete-all-btn"
+              onClick={() => {
+                const what = mains.length > 1 ? `all ${mains.length} seasons of "${a.title}"` : `"${a.title}"`
+                if (confirm(`Mark ${what} as completed?${!onLatest && latestMain ? `\nThe card moves to ${latestMain.label}, last episode.` : ''}`)) onCompleteAll(a)
+              }}
+              title="Mark the whole anime (every season) as watched"
+            >
+              ✓ {mains.length > 1 ? 'Completed all seasons' : 'Mark as completed'}
+            </button>
+          )}
+
+          <div className="card-actions">
+            <select
+              className={`status-select s-${a.status}`}
+              value={a.status}
+              aria-label="Status"
+              title={STATUS_LABELS[a.status]}
+              onChange={(e) => onPatch(a, { status: e.target.value as Status })}
+            >
+              {(Object.keys(STATUS_LABELS) as Status[]).map((s) => (
+                <option key={s} value={s}>
+                  {STATUS_LABELS[s]}
+                </option>
+              ))}
+            </select>
+            <button
+              className={`icon-btn star-btn ${a.is_favorite ? 'on' : ''}`}
+              onClick={() => onPatch(a, { is_favorite: !a.is_favorite })}
+              title={a.is_favorite ? 'Remove from favorites' : 'Add to favorites'}
+              aria-pressed={a.is_favorite}
+            >
+              {a.is_favorite ? '★' : '☆'}
+            </button>
+            <button className="icon-btn" onClick={() => onEdit(a)} title="Edit" aria-label="Edit">
+              ✎
+            </button>
+            <button className="icon-btn danger" onClick={() => onDelete(a)} title="Delete" aria-label="Delete">
+              🗑
+            </button>
+          </div>
         </div>
       </div>
     </article>

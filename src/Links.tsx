@@ -154,7 +154,7 @@ export function Links({ addSignal, query }: { addSignal: number; query: string }
           {others.length > 0 && (
             <section className="section">
               <h2 className="section-title">
-                🔗 Saved links <span className="count">{others.length}</span>
+                Saved links <span className="count">{others.length}</span>
               </h2>
               <div className="link-list">
                 {others.map((l) => (

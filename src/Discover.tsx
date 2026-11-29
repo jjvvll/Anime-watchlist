@@ -104,7 +104,7 @@ export function Discover({ query, onAdded }: { query: string; onAdded: (a: Anime
     <div className="discover">
       <section className="discover-col">
         <header className="discover-head">
-          <h2 className="section-title">📈 {isCurrent ? 'This season' : 'Season'}</h2>
+          <h2 className="section-title">{isCurrent ? 'This season' : 'Season'}</h2>
           <div className="season-nav">
             <button className="mini-btn" aria-label="Previous season" onClick={() => cur && setSeasonSel(shiftSeason(cur.year, cur.season, -1))}>‹</button>
             <span>{cur ? `${cap(cur.season)} ${cur.year}` : '…'}</span>
@@ -133,7 +133,7 @@ export function Discover({ query, onAdded }: { query: string; onAdded: (a: Anime
 
       <section className="discover-col">
         <header className="discover-head">
-          <h2 className="section-title">✨ For you</h2>
+          <h2 className="section-title">For you</h2>
           <button className="btn ghost small" onClick={() => void loadForYou()} disabled={!forYou && !forYouErr}>
             ↻ Refresh
           </button>

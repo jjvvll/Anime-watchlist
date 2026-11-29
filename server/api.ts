@@ -29,7 +29,7 @@ const INT_FIELDS: Record<string, [min: number, label: string]> = {
 // Columns added after the first version; used to detect a database that still needs the SQL update.
 const COLUMNS =
   'id,title,url,thumbnail_url,is_favorite,status,notes,created_at,updated_at,season,episode,' +
-  'kind,archived,archived_at,next_episode_at,total_episodes,anilist_id,airing_status,airing_checked_at,seasons,latest_episode'
+  'kind,archived,archived_at,next_episode_at,total_episodes,anilist_id,airing_status,airing_checked_at,seasons,latest_episode,position'
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
@@ -120,7 +120,8 @@ export function createApi(env: Env) {
 
       if (!match) {
         // Another season of a show you already track? Move that card to this season.
-        const sibling = rows.find((r) => r.seasons?.some((s) => animeKey(s.url) === key)) ?? null
+        // Only a card you're following moves; a scheduled season (Plan to watch) keeps its own season.
+        const sibling = rows.find((r) => r.status !== 'plan' && r.seasons?.some((s) => animeKey(s.url) === key)) ?? null
         if (!sibling) return send(res, 200, { matched: null, episode: ep })
         if (body.dryRun) return send(res, 200, { matched: null, episode: ep, sibling })
         const m = await fetchMetadata(pageUrl)
@@ -139,7 +140,8 @@ export function createApi(env: Env) {
       // Final episode of the season: mark it done, unless more episodes are still airing.
       const finale = !!match.total_episodes && ep >= match.total_episodes && match.airing_status !== 'airing'
       const next = nextSeason(match.seasons, animeKey, match.url)
-      const doneStatus = finale && !next && match.status !== 'completed' ? 'completed' : null
+      // Finishing a season marks the card Completed; opening the next season later switches it back to Watching.
+      const doneStatus = finale && match.status !== 'completed' ? 'completed' : null
       if (match.episode === ep && match.url === newUrl && !doneStatus) {
         return send(res, 200, { matched: match, episode: ep, changed: false, finale, nextSeason: finale ? next : null })
       }
@@ -199,6 +201,29 @@ export function createApi(env: Env) {
     }
 
     // Called from the extension popup: adds the page you're on, with everything auto-detected.
+    // "Rearrange" on the Watching list: saves the order you put the cards in (position 0, 1, 2…).
+    if (path === '/anime/reorder' && method === 'POST') {
+      const body = await readJson(req)
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+      if (!ids.length || ids.length > 500 || ids.some((id: string) => !/^[0-9a-f-]{36}$/i.test(id))) {
+        throw new HttpError(400, 'Invalid order')
+      }
+      const results = await mapLimit(ids, 6, async (id: string) => {
+        const { error } = await requireDb().from(TABLE).update({ position: ids.indexOf(id) }).eq('id', id)
+        return error
+      })
+      const failed = results.find(Boolean)
+      if (failed) throw dbError(failed)
+      return send(res, 200, { ok: true })
+    }
+
+    // Season picker on a card → "Plan to watch later": that season as its own card, status Plan to watch.
+    if (path === '/anime/schedule' && method === 'POST') {
+      const body = await readJson(req)
+      const { row, created } = await quickAdd(String(body.url ?? ''), '', 'plan', true)
+      return send(res, created ? 201 : 200, { ...row, already: !created })
+    }
+
     if (path === '/quick-add' && method === 'POST') {
       const body = await readJson(req)
       const { row, created } = await quickAdd(String(body.url ?? ''), String(body.title ?? ''))
@@ -382,13 +407,18 @@ export function createApi(env: Env) {
   }
 
   /** Adds the anime at a watch link with everything auto-detected; returns the existing card if it's already tracked. */
-  async function quickAdd(pageUrl: string, pageTitle: string, forceStatus?: 'plan') {
+  /**
+   * Adds the anime at a watch link with everything auto-detected; returns the existing card if that exact
+   * page is already tracked. With `asSeparateSeason`, another season of a show you already follow gets its
+   * own card (scheduling Season 3 while you're on Season 2) instead of being treated as the same card.
+   */
+  async function quickAdd(pageUrl: string, pageTitle: string, forceStatus?: 'plan', asSeparateSeason = false) {
     const key = animeKey(pageUrl)
     if (!key || !/^https?:\/\//i.test(pageUrl)) throw new HttpError(400, 'Invalid link')
     const existing = await requireDb().from(TABLE).select(COLUMNS)
     if (existing.error) throw dbError(existing.error)
     const known = existing.data as unknown as AnimeRow[]
-    const dup = known.find((r) => animeKey(r.url) === key || r.seasons?.some((s) => animeKey(s.url) === key))
+    const dup = known.find((r) => animeKey(r.url) === key || (!asSeparateSeason && r.seasons?.some((s) => animeKey(s.url) === key)))
     if (dup) return { row: dup, created: false }
 
     const m = await fetchMetadata(pageUrl)

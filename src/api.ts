@@ -23,6 +23,7 @@ export interface Anime {
   anilist_id: number | null
   seasons: SeasonEntry[] | null
   latest_episode: number | null
+  position: number | null
   created_at: string
   updated_at: string
 }
@@ -46,6 +47,7 @@ export interface Metadata {
   total_episodes: number | null
   anilist_id: number | null
   latest_episode: number | null
+  seasons: SeasonEntry[]
 }
 
 export const STATUS_LABELS: Record<Status, string> = {
@@ -86,6 +88,8 @@ export const api = {
   update: (id: string, a: AnimeInput) =>
     call<Anime>(`/anime/${id}`, { method: 'PATCH', body: JSON.stringify(a) }),
   remove: (id: string) => call(`/anime/${id}`, { method: 'DELETE' }),
+  reorder: (ids: string[]) => call<{ ok: true }>('/anime/reorder', { method: 'POST', body: JSON.stringify({ ids }) }),
+  schedule: (url: string) => call<Anime & { already?: boolean }>('/anime/schedule', { method: 'POST', body: JSON.stringify({ url }) }),
   completeAll: (id: string) => call<Anime>(`/anime/${id}/complete-all`, { method: 'POST' }),
   switchSeason: (id: string, url: string) =>
     call<Anime>(`/anime/${id}/switch-season`, { method: 'POST', body: JSON.stringify({ url }) }),
