@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { fetchPreview } from './preview.ts'
 import { fetchSeasons } from './seasons.ts'
 import { latestEpisode, reanimeNextAiring } from './episodes.ts'
+import { findWatchPage, malClient, malIdsFor, seasonOf } from './mal.ts'
 import { nextSeason, seasonPosition, type SeasonEntry } from '../src/seasons.ts'
 import { animeKey, episodeFromTitle, episodeFromUrl, seasonFromTitle, urlForEpisode } from '../src/episode.ts'
 
@@ -44,6 +45,7 @@ export function createApi(env: Env) {
   const url = env.SUPABASE_URL
   const key = env.SUPABASE_SECRET_KEY
   const password = env.SITE_PASSWORD || env.APP_PASSWORD || ''
+  const mal = malClient(env.MAL_CLIENT_ID)
   let db: SupabaseClient | null = null
   if (url && key) {
     db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
@@ -172,37 +174,55 @@ export function createApi(env: Env) {
     // Called from the extension popup: adds the page you're on, with everything auto-detected.
     if (path === '/quick-add' && method === 'POST') {
       const body = await readJson(req)
-      const pageUrl = String(body.url ?? '')
-      const key = animeKey(pageUrl)
-      if (!key || !/^https?:\/\//i.test(pageUrl)) throw new HttpError(400, 'Invalid link')
-      const existing = await requireDb().from(TABLE).select(COLUMNS)
-      if (existing.error) throw dbError(existing.error)
-      const known = existing.data as unknown as AnimeRow[]
-      const dup = known.find((r) => animeKey(r.url) === key || r.seasons?.some((s) => animeKey(s.url) === key))
-      if (dup) return send(res, 200, dup)
+      const { row, created } = await quickAdd(String(body.url ?? ''), String(body.title ?? ''))
+      return send(res, created ? 201 : 200, row)
+    }
 
-      const m = await fetchMetadata(pageUrl)
-      const pageTitle = String(body.title ?? '')
-      const ep = m.episode ?? episodeFromTitle(pageTitle)
-      const title = m.title ?? (cleanTitle(pageTitle) || 'Untitled')
-      const row = {
-        title,
-        url: ep != null && episodeFromUrl(pageUrl) == null ? urlForEpisode(pageUrl, ep) : pageUrl,
-        thumbnail_url: m.thumbnail,
-        season: m.season ?? 1,
-        episode: ep,
-        total_episodes: m.total_episodes,
-        kind: m.kind ?? 'series',
-        next_episode_at: m.next_episode_at,
-        airing_status: m.airing_status,
-        anilist_id: m.anilist_id,
-        seasons: m.seasons.length ? m.seasons : null,
-        latest_episode: m.latest_episode,
-        status: ep && ep > 0 ? 'watching' : 'plan',
+    // ---- Discover (MyAnimeList) ----
+    if (path.startsWith('/discover/')) {
+      if (!mal) throw new HttpError(503, 'MAL_NOT_CONFIGURED')
+      const mine = await requireDb().from(TABLE).select('id,url,title,anilist_id,is_favorite,status,archived')
+      if (mine.error) throw dbError(mine.error)
+      const rows = (mine.data ?? []) as { id: string; url: string; title: string; anilist_id: number | null; is_favorite: boolean; status: string; archived: boolean }[]
+      const malIds = await malIdsFor(rows)
+      const myMal = new Set(malIds.values())
+
+      if (path === '/discover/season' && method === 'GET') {
+        const cur = seasonOf()
+        const year = Number(u.searchParams.get('year')) || cur.year
+        const season = ['winter', 'spring', 'summer', 'fall'].includes(u.searchParams.get('season') ?? '') ? u.searchParams.get('season')! : cur.season
+        const items = await mal.season(year, season)
+        return send(res, 200, { year, season, current: cur, items: items.map((a) => ({ ...a, in_list: myMal.has(a.id) })) })
       }
-      const ins = await requireDb().from(TABLE).insert(row).select(COLUMNS).single()
-      if (ins.error) throw dbError(ins.error)
-      return send(res, 201, ins.data)
+
+      if (path === '/discover/for-you' && method === 'GET') {
+        const weight = (r: (typeof rows)[number]) =>
+          r.status === 'dropped' ? 0 : (r.is_favorite ? 2 : 1) * (r.status === 'completed' ? 1.5 : r.status === 'watching' ? 1.2 : 0.8)
+        const sources = rows
+          .filter((r) => malIds.has(r.id) && weight(r) > 0)
+          .map((r) => ({ malId: malIds.get(r.id)!, title: r.title, weight: weight(r) }))
+        const items = await mal.forYou(sources, myMal)
+        return send(res, 200, { based_on: sources.length, total: rows.length, items })
+      }
+
+      if (path === '/discover/add' && method === 'POST') {
+        const body = await readJson(req)
+        const malId = Number(body.mal_id)
+        if (!Number.isInteger(malId) || malId <= 0) throw new HttpError(400, 'Invalid MyAnimeList id')
+        if (myMal.has(malId)) throw new HttpError(409, 'Already in your watchlist')
+        const titles = [String(body.title_en ?? ''), String(body.title ?? '')]
+        const watchUrl = await findWatchPage(malId, titles)
+        if (!watchUrl) {
+          const q = encodeURIComponent(titles.find(Boolean) ?? '')
+          return send(res, 404, {
+            error: 'NOT_FOUND',
+            search: { reanime: `https://reanime.cz/search?q=${q}`, anikoto: `https://anikototv.bz/filter?keyword=${q}` },
+          })
+        }
+        const { row, created } = await quickAdd(watchUrl, '', 'plan')
+        return send(res, created ? 201 : 200, row)
+      }
+      throw new HttpError(404, 'Not found')
     }
 
     // ---- Other saved links (anything that isn't an anime) ----
@@ -332,6 +352,38 @@ export function createApi(env: Env) {
     }
 
     throw new HttpError(404, 'Not found')
+  }
+
+  /** Adds the anime at a watch link with everything auto-detected; returns the existing card if it's already tracked. */
+  async function quickAdd(pageUrl: string, pageTitle: string, forceStatus?: 'plan') {
+    const key = animeKey(pageUrl)
+    if (!key || !/^https?:\/\//i.test(pageUrl)) throw new HttpError(400, 'Invalid link')
+    const existing = await requireDb().from(TABLE).select(COLUMNS)
+    if (existing.error) throw dbError(existing.error)
+    const known = existing.data as unknown as AnimeRow[]
+    const dup = known.find((r) => animeKey(r.url) === key || r.seasons?.some((s) => animeKey(s.url) === key))
+    if (dup) return { row: dup, created: false }
+
+    const m = await fetchMetadata(pageUrl)
+    const ep = m.episode ?? episodeFromTitle(pageTitle)
+    const row = {
+      title: m.title ?? (cleanTitle(pageTitle) || 'Untitled'),
+      url: ep != null && episodeFromUrl(pageUrl) == null ? urlForEpisode(pageUrl, ep) : pageUrl,
+      thumbnail_url: m.thumbnail,
+      season: m.season ?? 1,
+      episode: forceStatus ? null : ep,
+      total_episodes: m.total_episodes,
+      kind: m.kind ?? 'series',
+      next_episode_at: m.next_episode_at,
+      airing_status: m.airing_status,
+      anilist_id: m.anilist_id,
+      seasons: m.seasons.length ? m.seasons : null,
+      latest_episode: m.latest_episode,
+      status: forceStatus ?? (ep && ep > 0 ? 'watching' : 'plan'),
+    }
+    const ins = await requireDb().from(TABLE).insert(row).select(COLUMNS).single()
+    if (ins.error) throw dbError(ins.error)
+    return { row: ins.data as unknown as AnimeRow, created: true }
   }
 
   // The links table is separate, so a missing one means only that SQL step is pending.

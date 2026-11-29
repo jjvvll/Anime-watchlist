@@ -64,3 +64,11 @@ The API runs as one Vercel function (`api/handler.js`, built from `server/` into
 3. To use the extension with the online site, put your `https://…vercel.app` address in its **Settings**.
 
 Local development is unchanged: `npm run dev` still serves the API itself.
+
+## Discover (MyAnimeList)
+
+Needs `MAL_CLIENT_ID` in `.env.local` and in Vercel's Environment Variables. Only the Client ID is used, not the secret.
+
+- **This season:** MAL's ranking for the current season, highest score first. Use ‹ › to change season, and the checkbox to include shows continuing from earlier seasons.
+- **For you:** gathers MAL's "fans also liked" recommendations for every anime in your list. Your favorites count double and dropped shows are ignored. Suggestions are ranked by how many of your shows point to them, then by score, and anything you already have is left out.
+- **+ Add:** finds the anime's watch page on Re:ANIME (matched by MAL ID) or Anikoto (matched by title), and adds it as *Plan to watch* with everything filled in.

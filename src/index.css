@@ -463,3 +463,51 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 .caught-up p { margin: 2px 0 0; }
 .caught-up .btn { margin-left: auto; }
 .caught-up-icon { font-size: 26px; }
+
+/* Discover (MyAnimeList) */
+.discover { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+.discover-col { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+.discover-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.discover-head .section-title { margin: 0; }
+.discover-sub { margin: 6px 0 12px; font-size: 13px; }
+.season-nav { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.season-nav span { min-width: 92px; text-align: center; }
+.toggle { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); margin-left: auto; cursor: pointer; }
+.toggle input { width: auto; }
+.btn.small { padding: 5px 11px; font-size: 12.5px; }
+.discover-head .btn.small { margin-left: auto; }
+.mal-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: calc(100vh - 260px); overflow: auto; padding-right: 4px; }
+.mal-row {
+  display: grid; grid-template-columns: auto 52px 1fr auto; gap: 10px; align-items: start;
+  padding: 8px; border-radius: 10px; background: var(--bg); border: 1px solid transparent;
+}
+.mal-row:hover { border-color: var(--border); }
+.mal-row.in-list { opacity: 0.6; }
+.mal-row.skeleton { grid-template-columns: 52px 1fr; }
+.mal-rank { width: 22px; text-align: right; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.mal-row:nth-child(-n + 3) .mal-rank { color: var(--gold); }
+.mal-poster { width: 52px; aspect-ratio: 2 / 3; border-radius: 6px; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; font-weight: 800; color: var(--muted); }
+.mal-poster img { width: 100%; height: 100%; object-fit: cover; }
+.mal-body { display: grid; gap: 3px; min-width: 0; }
+.mal-title { font-weight: 700; text-decoration: none; line-height: 1.25; }
+.mal-title:hover { color: var(--accent); }
+.mal-alt { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mal-meta { display: flex; gap: 8px; font-size: 12px; flex-wrap: wrap; align-items: baseline; }
+.mal-score { color: var(--gold); font-weight: 800; font-variant-numeric: tabular-nums; }
+.mal-synopsis, .mal-because { margin: 2px 0 0; font-size: 12.5px; color: #cfcbe0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mal-because b { color: #fff; }
+.mal-notfound { margin: 4px 0 0; font-size: 12px; color: #ffc49e; }
+.mal-notfound a { color: var(--accent); }
+.mal-action { padding-top: 2px; }
+.in-list-tag { font-size: 12px; font-weight: 700; color: var(--watching); white-space: nowrap; }
+.error-text.small { font-size: 12px; }
+.sk-line { display: block; height: 12px; border-radius: 6px; background: var(--surface-2); margin: 6px 0; width: 80%; animation: sk 1.2s ease-in-out infinite; }
+.sk-line.short { width: 45%; }
+@keyframes sk { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .sk-line { animation: none; } }
+@media (max-width: 900px) {
+  .discover { grid-template-columns: 1fr; }
+  .mal-list { max-height: none; }
+}
+.mal-row.no-rank { grid-template-columns: 52px 1fr auto; }
+.chips[hidden] { display: none; }

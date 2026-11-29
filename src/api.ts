@@ -57,9 +57,11 @@ export const STATUS_LABELS: Record<Status, string> = {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  data: Record<string, unknown>
+  constructor(status: number, message: string, data: Record<string, unknown> = {}) {
     super(message)
     this.status = status
+    this.data = data
   }
 }
 
@@ -70,7 +72,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: 'same-origin',
   })
   const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status})`)
+  if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status})`, body)
   return body as T
 }
 
@@ -128,4 +130,39 @@ export const linksApi = {
   update: (id: string, l: LinkInput) => call<SavedLink>(`/links/${id}`, { method: 'PATCH', body: JSON.stringify(l) }),
   remove: (id: string) => call(`/links/${id}`, { method: 'DELETE' }),
   preview: (url: string) => call<LinkPreview>(`/link-preview?url=${encodeURIComponent(url)}`),
+}
+
+// ---- Discover (MyAnimeList) ----
+export interface MalAnime {
+  id: number
+  title: string
+  title_en: string | null
+  picture: string | null
+  mean: number | null
+  users: number | null
+  media_type: string | null
+  status: string | null
+  episodes: number | null
+  season: { year: number; season: string } | null
+  genres: string[]
+  synopsis: string | null
+  rank: number | null
+  url: string
+  in_list?: boolean
+  because?: string[]
+  because_count?: number
+}
+export interface SeasonResult {
+  year: number
+  season: string
+  current: { year: number; season: string }
+  items: MalAnime[]
+}
+
+export const discoverApi = {
+  season: (year?: number, season?: string) =>
+    call<SeasonResult>(`/discover/season${year && season ? `?year=${year}&season=${season}` : ''}`),
+  forYou: () => call<{ based_on: number; total: number; items: MalAnime[] }>('/discover/for-you'),
+  add: (a: MalAnime) =>
+    call<Anime>('/discover/add', { method: 'POST', body: JSON.stringify({ mal_id: a.id, title: a.title, title_en: a.title_en }) }),
 }

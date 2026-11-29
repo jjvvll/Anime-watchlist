@@ -6,6 +6,7 @@ import { animeKey, progressLabel, urlForEpisode } from './episode.ts'
 import { currentIndex, nextSeason } from './seasons.ts'
 import { describeDrop, nextDrop } from './airing.ts'
 import { Links } from './Links.tsx'
+import { Discover } from './Discover.tsx'
 
 /**
  * New episodes out on the site that you haven't watched yet (the card's episode counts as watched).
@@ -22,6 +23,7 @@ function watchUrl(a: Anime) {
   return unwatched(a) > 0 ? urlForEpisode(a.url, (a.episode ?? 0) + 1) : a.url
 }
 
+type View = 'anime' | 'links' | 'discover'
 type Phase = 'loading' | 'login' | 'setup' | 'update' | 'ready' | 'error'
 type Filter = 'all' | Status
 
@@ -137,15 +139,15 @@ function Watchlist({
   const [editing, setEditing] = useState<Anime | 'new' | null>(null)
   const [toast, setToast] = useState('')
   const [now, setNow] = useState(() => Date.now())
-  const [view, setView] = useState<'anime' | 'links'>(() => (location.hash === '#links' ? 'links' : 'anime'))
+  const [view, setView] = useState<View>(() => (location.hash === '#links' ? 'links' : location.hash === '#discover' ? 'discover' : 'anime'))
   const [linkAddSignal, setLinkAddSignal] = useState(0)
   const [showAllWeekly, setShowAllWeekly] = useState(() => localStorage.getItem('weekly-view-all') === '1')
   useEffect(() => localStorage.setItem('weekly-view-all', showAllWeekly ? '1' : '0'), [showAllWeekly])
   const dialogRef = useRef<HTMLDialogElement>(null)
 
-  const switchView = (v: 'anime' | 'links') => {
+  const switchView = (v: View) => {
     setView(v)
-    history.replaceState(null, '', v === 'links' ? '#links' : location.pathname)
+    history.replaceState(null, '', v === 'anime' ? location.pathname : `#${v}`)
   }
 
   useEffect(() => {
@@ -307,12 +309,15 @@ function Watchlist({
           <button role="tab" aria-selected={view === 'anime'} className={view === 'anime' ? 'on' : ''} onClick={() => switchView('anime')}>
             Anime
           </button>
+          <button role="tab" aria-selected={view === 'discover'} className={view === 'discover' ? 'on' : ''} onClick={() => switchView('discover')}>
+            Discover
+          </button>
           <button role="tab" aria-selected={view === 'links'} className={view === 'links' ? 'on' : ''} onClick={() => switchView('links')}>
             Other links
           </button>
         </nav>
         <div className="topbar-actions">
-          {view === 'anime' ? (
+          {view === 'discover' ? null : view === 'anime' ? (
             <button className="btn primary" onClick={() => setEditing('new')}>
               + Add anime
             </button>
@@ -333,11 +338,11 @@ function Watchlist({
         <input
           className="search"
           type="search"
-          placeholder={view === 'links' ? 'Search links…' : 'Search titles…'}
+          placeholder={view === 'links' ? 'Search links…' : view === 'discover' ? 'Search titles or genres…' : 'Search titles…'}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <div className="chips" role="tablist" hidden={view === 'links'}>
+        <div className="chips" role="tablist" hidden={view !== 'anime'}>
           {(['all', 'plan', 'watching', 'completed', 'dropped'] as Filter[]).map((f) => (
             <button
               key={f}
@@ -354,6 +359,14 @@ function Watchlist({
 
       {view === 'links' ? (
         <Links addSignal={linkAddSignal} query={query} />
+      ) : view === 'discover' ? (
+        <Discover
+          query={query}
+          onAdded={(a) => {
+            setItems((xs) => (xs.some((x) => x.id === a.id) ? xs : [a, ...xs]))
+            setToast(`Added "${a.title}" to Plan to watch`)
+          }}
+        />
       ) : items.length === 0 ? (
         <div className="empty">
           <p className="empty-title">Your watchlist is empty</p>
