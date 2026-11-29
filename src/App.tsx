@@ -8,6 +8,13 @@ import { describeDrop, nextDrop } from './airing.ts'
 import { Links } from './Links.tsx'
 import { Discover } from './Discover.tsx'
 
+/** Updates cards that changed and adds new ones (e.g. a movie auto-added to Waiting). */
+function mergeRows(xs: Anime[], rows: Anime[]) {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const known = new Set(xs.map((x) => x.id))
+  return [...rows.filter((r) => !known.has(r.id)), ...xs.map((x) => byId.get(x.id) ?? x)]
+}
+
 /**
  * New episodes out on the site that you haven't watched yet (the card's episode counts as watched).
  * Only for weekly shows that are still airing; finished / older series are watched at your own pace.
@@ -45,7 +52,7 @@ function inFilter(a: Anime, f: Filter) {
   switch (f) {
     case 'all': return true
     case 'favorites': return a.is_favorite
-    case 'weekly': return a.kind === 'weekly' && !a.archived && a.status !== 'dropped'
+    case 'weekly': return a.kind === 'weekly' && !a.archived && a.status !== 'dropped' && !isWaiting(a)
     case 'watching': return a.kind !== 'weekly' && a.status === 'watching' && !a.archived
     case 'scheduled': return a.status === 'plan' && !a.archived && !isWaiting(a)
     case 'waiting': return isWaiting(a)
@@ -207,8 +214,7 @@ function Watchlist({
         // Then look for newly released episodes (the server only re-checks shows that are due).
         const rows = await api.refreshAiring()
         if (rows.length) {
-          const byId = new Map(rows.map((r) => [r.id, r]))
-          setItems((xs) => xs.map((x) => byId.get(x.id) ?? x))
+          setItems((xs) => mergeRows(xs, rows))
         }
       } catch {
         /* keep what's on screen */
@@ -219,15 +225,19 @@ function Watchlist({
   }, [setItems])
 
   // Quietly refresh next-episode dates for weeklies whose date is unknown or has passed.
+  // It also scans a few shows at a time for unreleased seasons / movies, so repeat while there's work left.
   useEffect(() => {
-    api
-      .refreshAiring()
-      .then((rows) => {
-        if (!rows.length) return
-        const byId = new Map(rows.map((r) => [r.id, r]))
-        setItems((xs) => xs.map((x) => byId.get(x.id) ?? x))
-      })
-      .catch(() => {})
+    let stop = false
+    ;(async () => {
+      for (let round = 0; round < 8 && !stop; round++) {
+        const rows = await api.refreshAiring().catch(() => [] as Anime[])
+        if (!rows.length) break
+        setItems((xs) => mergeRows(xs, rows))
+      }
+    })()
+    return () => {
+      stop = true
+    }
   }, [setItems])
 
   const counts = useMemo(() => {
@@ -280,7 +290,7 @@ function Watchlist({
     }
     // New episodes first (most behind first), then whatever drops soonest.
     const allWeekly = active
-      .filter((a) => !(liftFavs && a.is_favorite) && a.kind === 'weekly' && !inOwn(a))
+      .filter((a) => !(liftFavs && a.is_favorite) && a.kind === 'weekly' && !isWaiting(a) && !inOwn(a))
       .sort(weeklyOrder)
     const upNext = allWeekly.filter((a) => unwatched(a) > 0 || dropsToday(a))
     // Only "All" trims Weekly to what's new; the Weekly filter shows every airing show.
@@ -893,9 +903,6 @@ function Card({
                   ),
                 )}
               </optgroup>
-              <optgroup label="More">
-                <option value="upcoming:0">⏳ Find seasons / movies not out yet</option>
-              </optgroup>
             </select>
           )}
           {seasonDone && next && (
@@ -904,11 +911,6 @@ function Card({
             </button>
           )}
           {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
-          {a.status === 'completed' && seasons.length > 1 && !a.archived && (
-            <button className="notify-btn" onClick={() => onCheckUpcoming(a)} title="Look for seasons or movies of this show that aren't out yet">
-              ⏳ Check for unreleased
-            </button>
-          )}
           {(notOut || justReleased) && (
             <button
               className={`notify-btn ${a.notify_release ? 'on' : ''}`}
@@ -947,6 +949,11 @@ function Card({
             </button>
           )}
 
+          {!a.archived && !notOut && (
+            <button className="notify-btn" onClick={() => onCheckUpcoming(a)} title="Look for sequels / movies that are announced but not out yet, and add them to Waiting">
+              ⏳ Scan for sequels
+            </button>
+          )}
           <div className="card-actions">
             <select
               className={`status-select s-${a.status}`}

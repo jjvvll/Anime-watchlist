@@ -188,7 +188,7 @@ export function createApi(env: Env) {
       const body = await readJson(req)
       const cur = await requireDb().from(TABLE).select(COLUMNS).eq('id', up[1]).single()
       if (cur.error) throw dbError(cur.error)
-      const upcoming = await findUpcoming(cur.data as unknown as AnimeRow, body.add !== false)
+      const upcoming = await findUpcoming(cur.data as unknown as AnimeRow, body.add !== false, true)
       return send(res, 200, { upcoming })
     }
 
@@ -365,7 +365,9 @@ export function createApi(env: Env) {
         .from(TABLE)
         .select(CHECK_FIELDS)
         .or(`seasons.is.null,airing_checked_at.is.null,airing_checked_at.lt.${seasonsCutoff}`)
-        .limit(40)
+        .eq('archived', false)
+        .neq('status', 'dropped')
+        .limit(6)
       const dueAiring = (data ?? []).filter((r) => {
         if (!r.airing_checked_at || r.latest_episode == null) return true
         if (r.next_episode_at && new Date(r.next_episode_at) < now) return true // aired: 30-minute re-checks
@@ -373,8 +375,19 @@ export function createApi(env: Env) {
       })
       const waiting = await waitingForRelease(now, 2 * 3600_000)
       const due = [...new Map([...dueAiring, ...(staleSeasons.data ?? []), ...waiting].map((r) => [r.id, r])).values()].slice(0, 40)
-      const updated = await recheck(due, now)
-      return send(res, 200, updated)
+      const updated = (await recheck(due, now)) as unknown as AnimeRow[]
+      // Shows whose season list was due: add any season or movie that's listed but not out yet to Waiting.
+      // Each card is scanned when it's new and then about once a week, six per refresh (the app repeats it).
+      const scanIds = new Set((staleSeasons.data ?? []).map((r) => r.id))
+      const toScan = updated
+        .filter((r) => scanIds.has(r.id) && r.status !== 'dropped' && (r.seasons?.length ?? 0) > 1)
+      const addedIds = (await mapLimit(toScan, 2, (r) => findUpcoming(r, true).catch(() => []))).flat().map((u) => u.card_id).filter(Boolean)
+      let added: unknown[] = []
+      if (addedIds.length) {
+        const res2 = await requireDb().from(TABLE).select(COLUMNS).in('id', addedIds as string[])
+        added = res2.data ?? []
+      }
+      return send(res, 200, [...updated, ...added])
     }
 
     // The extension asks hourly: re-check anime waiting for their release, and hand back each newly
@@ -430,16 +443,19 @@ export function createApi(env: Env) {
    * The show's other seasons / movies that the site lists but nothing can be played yet (a movie in cinemas,
    * an announced season). With `add`, each becomes its own Waiting card (Plan to watch, release alert on).
    */
-  async function findUpcoming(row: AnimeRow, add: boolean) {
+  async function findUpcoming(row: AnimeRow, add: boolean, manual = false) {
     let seasons = row.seasons
-    if (!seasons) {
+    if (!seasons || manual) {
       const m = await fetchMetadata(row.url).catch(() => null)
-      seasons = m?.seasons ?? []
+      const old = new Set((row.seasons ?? []).filter((e) => e.auto_added).map((e) => animeKey(e.url)))
+      seasons = m?.seasons?.length
+        ? m.seasons.map((e) => (old.has(animeKey(e.url)) ? { ...e, auto_added: true } : e))
+        : (row.seasons ?? [])
     }
     const mine = await requireDb().from(TABLE).select('url,seasons')
     if (mine.error) throw dbError(mine.error)
     const tracked = new Set((mine.data ?? []).map((x) => animeKey(String(x.url))))
-    const candidates = seasons.filter((e) => !tracked.has(animeKey(e.url))).slice(0, 20)
+    const candidates = seasons.filter((e) => (manual || !e.auto_added) && !tracked.has(animeKey(e.url))).slice(0, 20)
     const checked = await mapLimit(candidates, 4, async (e) => ({ e, latest: await watchableEpisodes(e.url) }))
     const notOut = checked.filter((c) => c.latest === 0).map((c) => c.e)
     const out: { label: string; title: string | null; url: string; card_id: string | null }[] = []
@@ -450,6 +466,11 @@ export function createApi(env: Env) {
         card_id = card?.id ?? null
       }
       out.push({ label: e.label, title: e.title ?? null, url: canonicalUrl(e.url), card_id })
+    }
+    if (add && out.some((o) => o.card_id)) {
+      const addedKeys = new Set(out.filter((o) => o.card_id).map((o) => animeKey(o.url)))
+      const marked = seasons.map((e) => (addedKeys.has(animeKey(e.url)) ? { ...e, auto_added: true } : e))
+      await requireDb().from(TABLE).update({ seasons: marked }).eq('id', row.id)
     }
     return out
   }
@@ -474,7 +495,10 @@ export function createApi(env: Env) {
       const m = await fetchMetadata(r.url).catch(() => null)
       const change: Record<string, unknown> = { airing_checked_at: now.toISOString() }
       // An empty list is saved as [] so single-season shows aren't re-checked every time.
-      if (m) change.seasons = m.seasons
+      if (m) {
+        const added = new Set((r.seasons ?? []).filter((e) => e.auto_added).map((e) => animeKey(e.url)))
+        change.seasons = m.seasons.map((e) => (added.has(animeKey(e.url)) ? { ...e, auto_added: true } : e))
+      }
       if (m?.airing_status) change.airing_status = m.airing_status
       if (m?.next_episode_at) change.next_episode_at = m.next_episode_at
       if (m?.total_episodes) change.total_episodes = m.total_episodes
@@ -546,7 +570,7 @@ export function createApi(env: Env) {
 }
 
 // Bump when the season reader changes, so every saved season list is re-read once.
-const SEASON_READER_UPDATED = '2026-11-29T07:05:00Z'
+const SEASON_READER_UPDATED = '2026-11-29T09:13:18Z'
 
 /** Runs `fn` over `items` with at most `limit` running at once (keeps the anime sites happy). */
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -563,7 +587,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out
 }
 
-const CHECK_FIELDS = 'id,url,next_episode_at,airing_checked_at,latest_episode,notify_release,released_at'
+const CHECK_FIELDS = 'id,url,next_episode_at,airing_checked_at,latest_episode,notify_release,released_at,seasons,status,title'
 interface CheckRow {
   id: string
   url: string
@@ -572,6 +596,9 @@ interface CheckRow {
   latest_episode: number | null
   notify_release: boolean
   released_at: string | null
+  seasons: SeasonEntry[] | null
+  status: string
+  title: string
 }
 
 interface AnimeRow {
@@ -604,6 +631,7 @@ function cleanSeasons(v: unknown): SeasonEntry[] | null {
       format: str(e.format, 20),
       year: typeof e.year === 'number' ? e.year : null,
       current: !!e.current,
+      ...(e.auto_added ? { auto_added: true } : {}),
     }]
   })
 }

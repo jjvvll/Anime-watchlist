@@ -9,6 +9,8 @@ export interface SeasonEntry {
   format?: string | null // TV / MOVIE / OVA / ONA / SPECIAL (Re:ANIME only)
   year?: number | null
   current?: boolean
+  /** Set once this entry was auto-added to Waiting, so deleting that card doesn't bring it back. */
+  auto_added?: boolean
 }
 
 /** A real season (not a movie, OVA, special or spin-off short). */
