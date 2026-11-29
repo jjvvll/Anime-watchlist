@@ -86,6 +86,7 @@ export const api = {
   update: (id: string, a: AnimeInput) =>
     call<Anime>(`/anime/${id}`, { method: 'PATCH', body: JSON.stringify(a) }),
   remove: (id: string) => call(`/anime/${id}`, { method: 'DELETE' }),
+  completeAll: (id: string) => call<Anime>(`/anime/${id}/complete-all`, { method: 'POST' }),
   switchSeason: (id: string, url: string) =>
     call<Anime>(`/anime/${id}/switch-season`, { method: 'POST', body: JSON.stringify({ url }) }),
   metadata: (url: string) => call<Metadata>(`/metadata?url=${encodeURIComponent(url)}`),

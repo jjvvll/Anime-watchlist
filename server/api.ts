@@ -5,7 +5,7 @@ import { fetchPreview } from './preview.ts'
 import { fetchSeasons } from './seasons.ts'
 import { latestEpisode, reanimeNextAiring } from './episodes.ts'
 import { findWatchPage, malClient, malIdsFor, seasonOf } from './mal.ts'
-import { nextSeason, seasonPosition, type SeasonEntry } from '../src/seasons.ts'
+import { nextSeason, orderedMains, seasonPosition, type SeasonEntry } from '../src/seasons.ts'
 import { animeKey, episodeFromTitle, episodeFromUrl, seasonFromTitle, urlForEpisode } from '../src/episode.ts'
 
 type Env = Record<string, string | undefined>
@@ -149,6 +149,33 @@ export function createApi(env: Env) {
       const upd = await requireDb().from(TABLE).update(change).eq('id', match.id).select(COLUMNS).single()
       if (upd.error) throw dbError(upd.error)
       return send(res, 200, { matched: upd.data, episode: ep, changed: true, finale, nextSeason: finale ? next : null })
+    }
+
+    // "Completed all seasons": move the card to the latest season, at its last episode, and mark it completed.
+    const ca = path.match(/^\/anime\/([0-9a-f-]{36})\/complete-all$/i)
+    if (ca && method === 'POST') {
+      const cur = await requireDb().from(TABLE).select(COLUMNS).eq('id', ca[1]).single()
+      if (cur.error) throw dbError(cur.error)
+      const row = cur.data as unknown as AnimeRow
+      const mains = orderedMains(row.seasons ?? [])
+      const last = mains[mains.length - 1]
+      let change: Record<string, unknown>
+      if (last && animeKey(last.url) !== animeKey(row.url)) {
+        const m = await fetchMetadata(last.url)
+        change = { ...seasonSwitchChange(row, m, last.url, null), url: last.url }
+        change.episode = m.total_episodes ?? m.latest_episode ?? null
+        change.total_episodes = m.total_episodes ?? m.latest_episode ?? null
+      } else {
+        change = {
+          episode: row.total_episodes ?? row.latest_episode ?? row.episode,
+          updated_at: new Date().toISOString(),
+        }
+      }
+      change.status = 'completed'
+      if (typeof change.episode === 'number' && typeof change.url === 'string') change.url = urlForEpisode(change.url, change.episode)
+      const upd = await requireDb().from(TABLE).update(change).eq('id', row.id).select(COLUMNS).single()
+      if (upd.error) throw dbError(upd.error)
+      return send(res, 200, upd.data)
     }
 
     // "Next season" / season picker on a card: move the card to another season of the same show.
@@ -365,6 +392,7 @@ export function createApi(env: Env) {
     if (dup) return { row: dup, created: false }
 
     const m = await fetchMetadata(pageUrl)
+    if (!m.title && !cleanTitle(pageTitle)) throw new HttpError(422, "Couldn't read that page — check the link")
     const ep = m.episode ?? episodeFromTitle(pageTitle)
     const row = {
       title: m.title ?? (cleanTitle(pageTitle) || 'Untitled'),
@@ -434,6 +462,7 @@ interface AnimeRow {
   kind: string
   airing_status: string | null
   seasons: SeasonEntry[] | null
+  latest_episode: number | null
 }
 
 function cleanSeasons(v: unknown): SeasonEntry[] | null {

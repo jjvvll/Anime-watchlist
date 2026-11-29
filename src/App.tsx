@@ -3,7 +3,7 @@ import { api, ApiError, siteName, STATUS_LABELS, type Anime, type AnimeInput, ty
 import { AnimeForm } from './AnimeForm.tsx'
 import { SetupScreen } from './SetupScreen.tsx'
 import { animeKey, progressLabel, urlForEpisode } from './episode.ts'
-import { currentIndex, nextSeason } from './seasons.ts'
+import { currentIndex, nextSeason, orderedMains } from './seasons.ts'
 import { describeDrop, nextDrop } from './airing.ts'
 import { Links } from './Links.tsx'
 import { Discover } from './Discover.tsx'
@@ -135,7 +135,8 @@ function Watchlist({
   onLogout: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<Filter>('all')
+  // Open on what you're currently watching; the other statuses are one click away.
+  const [filter, setFilter] = useState<Filter>('watching')
   const [editing, setEditing] = useState<Anime | 'new' | null>(null)
   const [toast, setToast] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -290,8 +291,20 @@ function Watchlist({
     }
   }
 
+  const completeAll = async (a: Anime) => {
+    setToast('Marking every season as completed…')
+    try {
+      const saved = await api.completeAll(a.id)
+      setItems((xs) => xs.map((x) => (x.id === saved.id ? saved : x)))
+      setToast(`"${saved.title}" — all seasons completed`)
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : 'Could not update')
+    }
+  }
+
   const cardProps = {
     onSwitchSeason: switchSeason,
+    onCompleteAll: completeAll,
     now,
     onPatch: patch,
     onEdit: (a: Anime) => setEditing(a),
@@ -495,6 +508,7 @@ function Card({
   onEdit,
   onDelete,
   onSwitchSeason,
+  onCompleteAll,
 }: {
   anime: Anime
   now: number
@@ -503,6 +517,7 @@ function Card({
   onEdit: (a: Anime) => void
   onDelete: (a: Anime) => void
   onSwitchSeason: (a: Anime, url: string) => void
+  onCompleteAll: (a: Anime) => void
 }) {
   // Remember which URL failed, so editing the thumbnail link automatically retries.
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
@@ -518,6 +533,11 @@ function Card({
   const seasons = a.seasons ?? []
   const seasonIdx = currentIndex(seasons, animeKey, a.url)
   const next = nextSeason(seasons, animeKey, a.url)
+  const mains = orderedMains(seasons)
+  const latestMain = mains[mains.length - 1]
+  const onLatest = !latestMain || animeKey(latestMain.url) === animeKey(a.url)
+  // Finished / older shows: one click to say "I've watched all of it".
+  const canCompleteAll = a.kind !== 'weekly' && !a.archived && (a.status !== 'completed' || !onLatest)
   const seasonDone =
     a.status === 'completed' || (!!a.total_episodes && a.episode != null && a.episode >= a.total_episodes && a.airing_status !== 'airing')
 
@@ -621,6 +641,19 @@ Your episode will reset to that season's.`)) onSwitchSeason(a, target.url)
           </button>
         )}
         {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
+        {canCompleteAll && (
+          <button
+            className="complete-all-btn"
+            onClick={() => {
+              const what = mains.length > 1 ? `all ${mains.length} seasons of "${a.title}"` : `"${a.title}"`
+              if (confirm(`Mark ${what} as completed?${!onLatest && latestMain ? `
+The card moves to ${latestMain.label}, last episode.` : ''}`)) onCompleteAll(a)
+            }}
+            title="Mark the whole anime (every season) as watched"
+          >
+            ✓ {mains.length > 1 ? 'Completed all seasons' : 'Mark as completed'}
+          </button>
+        )}
         {a.notes && <p className="notes">{a.notes}</p>}
 
         {isWeekly && !a.archived && (
