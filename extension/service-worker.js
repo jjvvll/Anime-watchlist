@@ -47,14 +47,15 @@ async function saveTabState(tabId, state) {
   await setBadge(tabId, state)
 }
 
-async function report(tabId, url, title, dryRun = false) {
+async function report(tabId, url, title, dryRun = false, finish = false) {
   try {
-    const r = await callApi('/progress', { url, title, dryRun })
+    const r = await callApi('/progress', { url, title, dryRun, finish })
     const at = Date.now()
     const state = r.matched
       ? {
           kind: 'tracked', anime: r.matched, episode: r.episode ?? r.matched.episode, changed: r.changed,
-          switchedSeason: !!r.switchedSeason, finale: !!r.finale, nextSeason: r.nextSeason ?? null, url, title, at,
+          switchedSeason: !!r.switchedSeason, finale: !!r.finale, movie: r.matched.total_episodes === 1,
+          nextSeason: r.nextSeason ?? null, url, title, at,
         }
       : r.sibling
         ? { kind: 'sibling', anime: r.sibling, episode: r.episode, url, title, at }
@@ -77,6 +78,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === 'move') {
       // From the popup: save this page now instead of waiting for the 10-second check.
       sendResponse(await report(msg.tabId, msg.url, msg.title))
+    } else if (msg.type === 'watched') {
+      // From the player frame: you've watched ~90% of the video. The tab holds the anime's page.
+      const tab = sender.tab
+      sendResponse(tab?.url ? await report(tab.id, tab.url, tab.title, false, true) : null)
+    } else if (msg.type === 'finish') {
+      // From the popup: you finished the movie.
+      sendResponse(await report(msg.tabId, msg.url, msg.title, false, true))
     } else if (msg.type === 'status') {
       // From the popup: re-check without changing anything.
       sendResponse(await report(msg.tabId, msg.url, msg.title, true))

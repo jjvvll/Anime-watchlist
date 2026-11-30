@@ -138,19 +138,22 @@ export function createApi(env: Env) {
 
       const newUrl = episodeFromUrl(pageUrl) != null ? pageUrl : urlForEpisode(pageUrl, ep)
       // Final episode of the season: mark it done, unless more episodes are still airing.
-      const finale = !!match.total_episodes && ep >= match.total_episodes && match.airing_status !== 'airing'
+      // A movie (one episode) is often watched over several sittings, so opening it never completes it;
+      // the extension's "Mark as finished" button sends `finish: true` instead.
+      const movie = match.total_episodes === 1
+      const finale = !!match.total_episodes && ep >= match.total_episodes && match.airing_status !== 'airing' && (!movie || body.finish === true)
       const next = nextSeason(match.seasons, animeKey, match.url)
       // Finishing a season marks the card Completed; opening the next season later switches it back to Watching.
       const doneStatus = finale && match.status !== 'completed' ? 'completed' : null
       if (match.episode === ep && match.url === newUrl && !doneStatus) {
-        return send(res, 200, { matched: match, episode: ep, changed: false, finale, nextSeason: finale ? next : null })
+        return send(res, 200, { matched: match, episode: ep, changed: false, finale, movie, nextSeason: finale ? next : null })
       }
       const change: Record<string, unknown> = { episode: ep, url: newUrl, updated_at: new Date().toISOString() }
       if (match.status === 'plan' && ep > 0) change.status = 'watching'
       if (doneStatus) change.status = doneStatus
       const upd = await requireDb().from(TABLE).update(change).eq('id', match.id).select(COLUMNS).single()
       if (upd.error) throw dbError(upd.error)
-      return send(res, 200, { matched: upd.data, episode: ep, changed: true, finale, nextSeason: finale ? next : null })
+      return send(res, 200, { matched: upd.data, episode: ep, changed: true, finale, movie, nextSeason: finale ? next : null })
     }
 
     // "Completed all seasons": move the card to the latest season, at its last episode, and mark it completed.

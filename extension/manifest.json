@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Watchlist Tracker",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Saves the episode you're watching on Anikoto and Re:ANIME to your watchlist, and tells you when an anime you're waiting for comes out.",
   "permissions": [
     "storage",
@@ -33,6 +33,17 @@
       "js": [
         "content.js"
       ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://flixcloud.cc/*",
+        "*://*.flixcloud.cc/*"
+      ],
+      "js": [
+        "player.js"
+      ],
+      "all_frames": true,
       "run_at": "document_idle"
     }
   ],

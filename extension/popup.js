@@ -51,6 +51,16 @@ function render(state, tab) {
       statusEl.append(el('p', { className: 'next', textContent: `🎉 Last episode — marked as completed. Next up: ${state.nextSeason.label}; open it and the card follows.` }))
     } else if (state.finale) {
       statusEl.append(el('p', { className: 'next', textContent: '🎉 Last episode — marked as completed.' }))
+    } else if (state.movie && a.status !== 'completed') {
+      // Movies aren't completed just by opening them; you say when you're done.
+      const btn = el('button', { textContent: '✓ Mark as finished', className: 'primary' })
+      btn.addEventListener('click', async () => {
+        btn.disabled = true
+        btn.textContent = 'Saving…'
+        const result = await chrome.runtime.sendMessage({ type: 'finish', tabId: tab.id, url: tab.url, title: tab.title })
+        render(result, tab)
+      })
+      statusEl.append(btn)
     }
     return
   }
