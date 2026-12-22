@@ -27,7 +27,8 @@ export function describeDrop(d: Date, now = new Date()) {
   const at = time.format(d)
   const aired = d.getTime() <= now.getTime()
   let when: string
-  if (days === 0) when = aired ? `Out today · ${at}` : `Today · ${at}`
+  if (days < 0) when = `Out yesterday · ${at}` // aired late last night
+  else if (days === 0) when = aired ? `Out today · ${at}` : `Today · ${at}`
   else if (days === 1) when = `Tomorrow · ${at}`
   else if (days < 7) when = `${weekday.format(d)} · ${at}`
   else when = `${shortDate.format(d)} · ${at}`

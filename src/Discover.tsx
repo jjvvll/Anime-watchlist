@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, discoverApi, type Anime, type MalAnime, type SeasonResult } from './api.ts'
 
 const SEASONS = ['winter', 'spring', 'summer', 'fall'] as const
@@ -31,13 +31,16 @@ export function Discover({ query, onAdded }: { query: string; onAdded: (a: Anime
     else set(e instanceof Error ? e.message : String(e))
   }
 
+  const seasonRequest = useRef(0)
   const loadSeason = useCallback(async (sel: { year: number; season: string } | null) => {
+    const id = ++seasonRequest.current
     setSeason(null)
     setSeasonErr('')
     try {
-      setSeason(await discoverApi.season(sel?.year, sel?.season))
+      const s = await discoverApi.season(sel?.year, sel?.season)
+      if (id === seasonRequest.current) setSeason(s) // else you've moved on to another season
     } catch (e) {
-      fail(e, setSeasonErr)
+      if (id === seasonRequest.current) fail(e, setSeasonErr)
     }
   }, [])
 

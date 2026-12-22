@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, siteName, STATUS_LABELS, type Anime, type AnimeInput, type Status } from './api.ts'
+import { api, ApiError, siteName, STATUS_LABELS, type Anime, type AnimeInput, type SavedLink, type Status } from './api.ts'
 import { AnimeForm } from './AnimeForm.tsx'
 import { SetupScreen } from './SetupScreen.tsx'
 import { animeKey, progressLabel, urlForEpisode } from './episode.ts'
@@ -175,7 +175,7 @@ function Watchlist({
   const [toast, setToast] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const [view, setView] = useState<View>(() => (location.hash === '#links' ? 'links' : location.hash === '#discover' ? 'discover' : 'anime'))
-  const [linkAddSignal, setLinkAddSignal] = useState(0)
+  const [editingLink, setEditingLink] = useState<SavedLink | 'new' | null>(null)
   const [showAllWeekly, setShowAllWeekly] = useState(() => localStorage.getItem('weekly-view-all') === '1')
   // Rearrange mode for the Watching list (only there, and not while searching).
   const [arrangeOn, setArrangeOn] = useState(false)
@@ -310,27 +310,35 @@ function Watchlist({
     return { favorites, weekly, allWeekly, upNext, nextUp, series, scheduled, waiting, archived, today, newCount, isAll }
   }, [visible, now, showAllWeekly, filter])
 
+  // Changes to one card are saved in the order you made them, and only the last answer is shown;
+  // otherwise quick clicks on "+" would jump back when an earlier save finishes.
+  const saves = useRef(new Map<string, { latest: number; confirmed: Anime; tail: Promise<unknown> }>())
   const patch = async (a: Anime, change: AnimeInput, message?: string) => {
-    const before = items
+    const s = saves.current.get(a.id) ?? { latest: 0, confirmed: a, tail: Promise.resolve() }
+    saves.current.set(a.id, s)
+    const n = ++s.latest
     setItems((xs) => xs.map((x) => (x.id === a.id ? ({ ...x, ...change } as Anime) : x)))
+    const request = s.tail.then(() => api.update(a.id, change))
+    s.tail = request.catch(() => {})
     try {
-      const saved = await api.update(a.id, change)
-      setItems((xs) => xs.map((x) => (x.id === a.id ? saved : x)))
+      s.confirmed = await request
       if (message) setToast(message)
     } catch (e) {
-      setItems(before)
       setToast(e instanceof Error ? e.message : 'Could not save')
     }
+    if (n !== s.latest) return
+    saves.current.delete(a.id)
+    setItems((xs) => xs.map((x) => (x.id === a.id ? s.confirmed : x)))
   }
 
   const remove = async (a: Anime) => {
     if (!confirm(`Remove "${a.title}" from your watchlist?`)) return
-    const before = items
+    const at = items.findIndex((x) => x.id === a.id)
     setItems((xs) => xs.filter((x) => x.id !== a.id))
     try {
       await api.remove(a.id)
     } catch (e) {
-      setItems(before)
+      setItems((xs) => [...xs.slice(0, at), a, ...xs.slice(at)])
       setToast(e instanceof Error ? e.message : 'Could not delete')
     }
   }
@@ -400,12 +408,12 @@ function Watchlist({
     if (target === from) return
     ids.splice(from, 1)
     ids.splice(target, 0, id)
-    const before = items
+    const before = new Map(items.map((x) => [x.id, x.position]))
     setItems((xs) => xs.map((x) => (ids.includes(x.id) ? { ...x, position: ids.indexOf(x.id) } : x)))
     try {
       await api.reorder(ids)
     } catch (e) {
-      setItems(before)
+      setItems((xs) => xs.map((x) => (ids.includes(x.id) ? { ...x, position: before.get(x.id) ?? null } : x)))
       setToast(e instanceof Error ? e.message : 'Could not save the order')
     }
   }
@@ -457,7 +465,7 @@ function Watchlist({
               + Add anime
             </button>
           ) : (
-            <button className="btn primary" onClick={() => setLinkAddSignal((n) => n + 1)}>
+            <button className="btn primary" onClick={() => setEditingLink('new')}>
               + Save link
             </button>
           )}
@@ -513,7 +521,7 @@ function Watchlist({
       )}
 
       {view === 'links' ? (
-        <Links addSignal={linkAddSignal} query={query} />
+        <Links query={query} editing={editingLink} setEditing={setEditingLink} />
       ) : view === 'discover' ? (
         <Discover
           query={query}

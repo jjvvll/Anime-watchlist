@@ -323,7 +323,13 @@ export function createApi(env: Env) {
     }
     const lm = path.match(/^\/links\/([0-9a-f-]{36})$/i)
     if (lm && method === 'PATCH') {
-      const row = { ...cleanLink(await readJson(req)), updated_at: new Date().toISOString() }
+      const row: Record<string, unknown> = { ...cleanLink(await readJson(req)), updated_at: new Date().toISOString() }
+      if ('url' in row && !row.url) throw new HttpError(400, 'Link is required')
+      // The title was cleared: show the link itself, like a new link without a title.
+      if ('title' in row && !row.title) {
+        if (row.url) row.title = row.url
+        else delete row.title
+      }
       const { data, error } = await requireDb().from(LINKS).update(row).eq('id', lm[1]).select().single()
       if (error) throw linksError(error)
       return send(res, 200, data)
@@ -749,7 +755,10 @@ async function fetchMetadata(rawUrl: string) {
   let thumbnail = meta('og:image') ?? meta('twitter:image')
   // Generic site-wide share images aren't useful as anime posters.
   if (thumbnail && /share\.jpg|\/og\.png|logo/i.test(thumbnail)) thumbnail = null
-  if (thumbnail) thumbnail = new URL(decodeEntities(thumbnail), r.url).href
+  if (thumbnail) {
+    const image = decodeEntities(thumbnail)
+    thumbnail = URL.canParse(image, r.url) ? new URL(image, r.url).href : null
+  }
 
   // Site-specific clean title elements first (Anikoto: <h1 itemprop="name">, Re:ANIME: <h2 data-anime-title title="…">).
   const exact =
@@ -944,7 +953,13 @@ function parseCookies(header?: string) {
   const out: Record<string, string> = {}
   for (const part of header?.split(';') ?? []) {
     const i = part.indexOf('=')
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim())
+    if (i <= 0) continue
+    const value = part.slice(i + 1).trim()
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(value)
+    } catch {
+      out[part.slice(0, i).trim()] = value // another local app's cookie, not URL-encoded
+    }
   }
   return out
 }

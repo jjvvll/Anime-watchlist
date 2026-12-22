@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, STATUS_LABELS, type AiringStatus, type Anime, type AnimeInput, type Kind, type Status } from './api.ts'
 import { animeKey, episodeFromUrl } from './episode.ts'
 import type { SeasonEntry } from './seasons.ts'
 import { fromLocalInput, toLocalInput } from './airing.ts'
+import { refill } from './refill.ts'
 
 export function AnimeForm({
   initial,
@@ -41,35 +42,60 @@ export function AnimeForm({
   const [err, setErr] = useState('')
   const [thumbBroken, setThumbBroken] = useState(false)
   const lastFetched = useRef(initial?.url ?? '')
+  const request = useRef(0)
+  // What the last fetch filled in, so another link can replace it without touching what you typed.
+  const filled = useRef({ title: '', thumb: '', episode: '', season: '', total: '', nextAt: '' })
+  // "Add" clicked while the link is still being read: save as soon as that's done.
+  const [queued, setQueued] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
+
+  useEffect(() => {
+    if (!queued || fetching) return
+    setQueued(false)
+    formRef.current?.requestSubmit()
+  }, [queued, fetching])
 
   const autofill = async (link: string, force = false) => {
     const l = link.trim()
     if (!/^https?:\/\/\S+\.\S+/i.test(l)) return
     if (!force && l === lastFetched.current) return
     lastFetched.current = l
+    const id = ++request.current
     // The episode is in the link itself, so set it instantly without waiting for the page.
     const linkEp = episodeFromUrl(l)
-    if (linkEp != null) setEpisode(String(linkEp))
+    if (linkEp != null) {
+      setEpisode(String(linkEp))
+      filled.current = { ...filled.current, episode: String(linkEp) }
+    }
+    // The old message stays until the new one: removing it here would move the buttons mid-click.
     setFetching(true)
-    setFetchMsg('')
     try {
       const m = await api.metadata(l)
-      // Only fill empty fields unless the user explicitly asked to refetch.
-      if (m.title && (force || !title.trim())) setTitle(m.title)
-      if (m.thumbnail && (force || !thumb.trim())) {
-        setThumb(m.thumbnail)
-        setThumbBroken(false)
+      if (id !== request.current) return // a newer link is being read
+      // Only fill empty or auto-filled fields unless the user explicitly asked to refetch.
+      const old = filled.current
+      const next = {
+        title: m.title ?? '',
+        thumb: m.thumbnail ?? '',
+        episode: String(linkEp ?? m.episode ?? ''),
+        season: String(m.season ?? (initial ? '' : 1)),
+        total: String(m.total_episodes ?? ''),
+        nextAt: toLocalInput(m.next_episode_at),
       }
-      if (m.episode != null && (force || linkEp == null)) setEpisode(String(m.episode))
-      if (m.season != null && (force || !season.trim() || !initial)) setSeason(String(m.season))
-      else if (m.season == null && !season.trim() && !initial) setSeason('1')
-      if (m.total_episodes && (force || !total.trim())) setTotal(String(m.total_episodes))
+      filled.current = next
+      setTitle((cur) => refill(cur, old.title, next.title, force))
+      setThumb((cur) => refill(cur, old.thumb, next.thumb, force))
+      setThumbBroken(false)
+      setEpisode((cur) => refill(cur, old.episode, next.episode, force))
+      setSeason((cur) => refill(cur, old.season, next.season, force))
+      setTotal((cur) => refill(cur, old.total, next.total, force))
+      setNextAt((cur) => refill(cur, old.nextAt, next.nextAt, force))
       if (m.kind && (force || !initial)) setKind(m.kind)
-      if (m.next_episode_at && (force || !nextAt)) setNextAt(toLocalInput(m.next_episode_at))
-      if (m.airing_status) setAiring(m.airing_status)
-      if (m.anilist_id) setAnilistId(m.anilist_id)
-      if (m.latest_episode != null) setLatest(m.latest_episode)
-      if (m.seasons.length) setSeasonList(m.seasons)
+      // A new card takes these from this link only, never from one pasted before it.
+      if (m.airing_status || !initial) setAiring(m.airing_status)
+      if (m.anilist_id || !initial) setAnilistId(m.anilist_id)
+      if (m.latest_episode != null || !initial) setLatest(m.latest_episode)
+      if (m.seasons.length || (!initial && !force)) setSeasonList(m.seasons)
 
       const found = [
         m.title && 'title',
@@ -85,14 +111,15 @@ export function AnimeForm({
       if (m.kind === 'weekly' && !m.next_episode_at) msg += ' No air date published yet — add it below if you know it.'
       setFetchMsg(msg)
     } catch (e) {
-      setFetchMsg(e instanceof Error ? e.message : 'Fetch failed')
+      if (id === request.current) setFetchMsg(e instanceof Error ? e.message : 'Fetch failed')
     } finally {
-      setFetching(false)
+      if (id === request.current) setFetching(false)
     }
   }
 
   return (
     <form
+      ref={formRef}
       method="dialog"
       className="form"
       onSubmit={async (e) => {
@@ -284,8 +311,17 @@ export function AnimeForm({
         <button type="button" className="btn ghost" onClick={onCancel}>
           Cancel
         </button>
-        <button className="btn primary" disabled={saving || fetching}>
-          {saving ? 'Saving…' : initial ? 'Save changes' : 'Add to watchlist'}
+        {/* Not disabled while fetching: leaving the link field starts a fetch, which used to swallow the click. */}
+        <button
+          className="btn primary"
+          disabled={saving || queued}
+          onClick={(e) => {
+            if (!fetching) return
+            e.preventDefault()
+            setQueued(true)
+          }}
+        >
+          {saving || queued ? 'Saving…' : initial ? 'Save changes' : 'Add to watchlist'}
         </button>
       </div>
     </form>

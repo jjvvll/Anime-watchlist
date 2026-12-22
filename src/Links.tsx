@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, linksApi, type LinkInput, type SavedLink } from './api.ts'
+import { refill } from './refill.ts'
 
 const LINKS_SQL = `create table if not exists public.saved_links (
   id          uuid primary key default gen_random_uuid(),
@@ -26,12 +27,20 @@ function host(url: string) {
   }
 }
 
-export function Links({ addSignal, query }: { addSignal: number; query: string }) {
+export function Links({
+  query,
+  editing,
+  setEditing,
+}: {
+  query: string
+  /** Owned by the page, whose header has the "+ Save link" button. */
+  editing: SavedLink | 'new' | null
+  setEditing: (l: SavedLink | 'new' | null) => void
+}) {
   const [links, setLinks] = useState<SavedLink[] | null>(null)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState('')
-  const [category, setCategory] = useState<string>('all')
-  const [editing, setEditing] = useState<SavedLink | 'new' | null>(null)
+  const [pickedCategory, setCategory] = useState<string>('all')
   const dialogRef = useRef<HTMLDialogElement>(null)
 
   const load = async () => {
@@ -49,11 +58,6 @@ export function Links({ addSignal, query }: { addSignal: number; query: string }
     void load()
   }, [])
 
-  // The "+ Add link" button lives in the page header.
-  useEffect(() => {
-    if (addSignal > 0) setEditing('new')
-  }, [addSignal])
-
   useEffect(() => {
     if (editing) dialogRef.current?.showModal()
     else dialogRef.current?.close()
@@ -64,6 +68,8 @@ export function Links({ addSignal, query }: { addSignal: number; query: string }
     for (const l of links ?? []) if (l.category) set.add(l.category)
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [links])
+  // The last link of a category can be deleted or moved: fall back to all links.
+  const category = categories.includes(pickedCategory) ? pickedCategory : 'all'
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -91,81 +97,98 @@ export function Links({ addSignal, query }: { addSignal: number; query: string }
     await linksApi.remove(l.id).catch(() => load())
   }
 
-  if (missing)
-    return (
-      <div className="panel setup-inline">
-        <h2>One more table needed</h2>
-        <p>
-          To save other links, run this once in Supabase → <strong>SQL Editor</strong>:
-        </p>
-        <pre className="sql">{LINKS_SQL}</pre>
-        <div className="form-actions">
-          <button className="btn ghost" onClick={() => navigator.clipboard.writeText(LINKS_SQL)}>
-            Copy SQL
-          </button>
-          <button className="btn primary" onClick={() => void load()}>
-            I ran it — continue
+  const content = () => {
+    if (missing)
+      return (
+        <div className="panel setup-inline">
+          <h2>One more table needed</h2>
+          <p>
+            To save other links, run this once in Supabase → <strong>SQL Editor</strong>:
+          </p>
+          <pre className="sql">{LINKS_SQL}</pre>
+          <div className="form-actions">
+            <button className="btn ghost" onClick={() => navigator.clipboard.writeText(LINKS_SQL)}>
+              Copy SQL
+            </button>
+            <button className="btn primary" onClick={() => void load()}>
+              I ran it — continue
+            </button>
+          </div>
+        </div>
+      )
+    if (error)
+      return (
+        <div className="empty">
+          <p className="error-text">{error}</p>
+          <button className="btn ghost" onClick={() => void load()}>
+            Try again
           </button>
         </div>
-      </div>
+      )
+    if (!links) return <p className="muted">Loading…</p>
+
+    return (
+      <>
+        {categories.length > 0 && (
+          <div className="chips link-cats">
+            {['all', ...categories].map((c) => (
+              <button key={c} className={`chip ${category === c ? 'on' : ''}`} onClick={() => setCategory(c)}>
+                {c === 'all' ? 'All links' : c}{' '}
+                <span className="count">{c === 'all' ? links.length : links.filter((l) => l.category === c).length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {links.length === 0 ? (
+          <div className="empty">
+            <p className="empty-title">No saved links yet</p>
+            <p className="muted">Paste any link — a summary of what it is gets filled in automatically.</p>
+            <button className="btn primary" onClick={() => setEditing('new')}>
+              + Save your first link
+            </button>
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="empty">
+            <p className="muted">Nothing matches.</p>
+          </div>
+        ) : (
+          <>
+            {favorites.length > 0 && (
+              <section className="section favorites">
+                <h2 className="section-title fav-title">
+                  <span className="star">★</span> Favorite links <span className="count">{favorites.length}</span>
+                </h2>
+                <div className="link-list">
+                  {favorites.map((l) => (
+                    <LinkCard key={l.id} link={l} onPatch={patch} onEdit={setEditing} onDelete={remove} />
+                  ))}
+                </div>
+              </section>
+            )}
+            {others.length > 0 && (
+              <section className="section">
+                <h2 className="section-title">
+                  Saved links <span className="count">{others.length}</span>
+                </h2>
+                <div className="link-list">
+                  {others.map((l) => (
+                    <LinkCard key={l.id} link={l} onPatch={patch} onEdit={setEditing} onDelete={remove} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </>
     )
-  if (error) return <p className="error-text">{error}</p>
-  if (!links) return <p className="muted">Loading…</p>
+  }
 
   return (
     <>
-      {categories.length > 0 && (
-        <div className="chips link-cats">
-          {['all', ...categories].map((c) => (
-            <button key={c} className={`chip ${category === c ? 'on' : ''}`} onClick={() => setCategory(c)}>
-              {c === 'all' ? 'All links' : c}{' '}
-              <span className="count">{c === 'all' ? links.length : links.filter((l) => l.category === c).length}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {content()}
 
-      {links.length === 0 ? (
-        <div className="empty">
-          <p className="empty-title">No saved links yet</p>
-          <p className="muted">Paste any link — a summary of what it is gets filled in automatically.</p>
-          <button className="btn primary" onClick={() => setEditing('new')}>
-            + Save your first link
-          </button>
-        </div>
-      ) : visible.length === 0 ? (
-        <div className="empty">
-          <p className="muted">Nothing matches.</p>
-        </div>
-      ) : (
-        <>
-          {favorites.length > 0 && (
-            <section className="section favorites">
-              <h2 className="section-title fav-title">
-                <span className="star">★</span> Favorite links <span className="count">{favorites.length}</span>
-              </h2>
-              <div className="link-list">
-                {favorites.map((l) => (
-                  <LinkCard key={l.id} link={l} onPatch={patch} onEdit={setEditing} onDelete={remove} />
-                ))}
-              </div>
-            </section>
-          )}
-          {others.length > 0 && (
-            <section className="section">
-              <h2 className="section-title">
-                Saved links <span className="count">{others.length}</span>
-              </h2>
-              <div className="link-list">
-                {others.map((l) => (
-                  <LinkCard key={l.id} link={l} onPatch={patch} onEdit={setEditing} onDelete={remove} />
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
-
+      {/* Always on the page, also while links load or fail to load, so "+ Save link" can always open it. */}
       <dialog ref={dialogRef} className="dialog" onClose={() => setEditing(null)}>
         {editing && (
           <LinkForm
@@ -175,8 +198,14 @@ export function Links({ addSignal, query }: { addSignal: number; query: string }
             onCancel={() => setEditing(null)}
             onSave={async (input) => {
               if (editing === 'new') {
-                const created = await linksApi.create(input)
-                setLinks((xs) => [created, ...(xs ?? [])])
+                const created = await linksApi.create(input).catch((e) => {
+                  if (e instanceof ApiError && e.message === 'LINKS_TABLE_MISSING') {
+                    throw new Error('The links table is missing. Run the SQL shown on this page first.')
+                  }
+                  throw e
+                })
+                if (links && !error) setLinks((xs) => [created, ...(xs ?? [])])
+                else void load()
               } else {
                 const saved = await linksApi.update(editing.id, input)
                 setLinks((xs) => xs?.map((x) => (x.id === saved.id ? saved : x)) ?? null)
@@ -268,24 +297,32 @@ function LinkForm({
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const last = useRef(initial?.url ?? '')
+  const request = useRef(0)
+  // What the last fetch filled in, so another link can replace it without touching what you typed.
+  const filled = useRef({ title: '', summary: '', image: '', site: initial?.site_name ?? '' })
 
   const autofill = async (link: string, force = false) => {
     const l = link.trim()
     if (!/^https?:\/\/\S+\.\S+/i.test(l) || (!force && l === last.current)) return
     last.current = l
+    const id = ++request.current
+    // The old message stays until the new one: removing it here would move the buttons mid-click.
     setFetching(true)
-    setMsg('')
     try {
       const p = await linksApi.preview(l)
-      if (p.title && (force || !title.trim())) setTitle(p.title)
-      if (p.summary && (force || !summary.trim())) setSummary(p.summary)
-      if (p.image_url && (force || !image.trim())) setImage(p.image_url)
-      if (p.site_name) setSiteName(p.site_name)
+      if (id !== request.current) return // a newer link is being read
+      const old = filled.current
+      const next = { title: p.title ?? '', summary: p.summary ?? '', image: p.image_url ?? '', site: p.site_name ?? '' }
+      filled.current = next
+      setTitle((cur) => refill(cur, old.title, next.title, force))
+      setSummary((cur) => refill(cur, old.summary, next.summary, force))
+      setImage((cur) => refill(cur, old.image, next.image, force))
+      setSiteName(next.site)
       setMsg(p.summary ? 'Summary fetched from the page — edit it if you like.' : "That page didn't describe itself — write a short summary below.")
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Could not read that page')
+      if (id === request.current) setMsg(e instanceof Error ? e.message : 'Could not read that page')
     } finally {
-      setFetching(false)
+      if (id === request.current) setFetching(false)
     }
   }
 
@@ -363,7 +400,9 @@ function LinkForm({
         <button type="button" className="btn ghost" onClick={onCancel}>
           Cancel
         </button>
-        <button className="btn primary" disabled={saving || fetching}>
+        {/* Not disabled while the page is being read: leaving the link field starts that, which used to
+            swallow the click. The server fills in whatever is still blank. */}
+        <button className="btn primary" disabled={saving}>
           {saving ? 'Saving…' : initial ? 'Save changes' : 'Save link'}
         </button>
       </div>

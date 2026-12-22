@@ -430,6 +430,7 @@ input::placeholder, textarea::placeholder { color: color-mix(in oklab, var(--ink
 
 .toast {
   position: fixed; bottom: var(--s-5); left: 50%; transform: translateX(-50%); z-index: 20;
+  pointer-events: none; /* never blocks the buttons underneath */
   background: var(--ink); color: var(--bg); font-weight: 500;
   padding: var(--s-3) var(--s-5); border-radius: var(--r-btn);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
