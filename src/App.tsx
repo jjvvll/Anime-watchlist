@@ -17,12 +17,18 @@ function mergeRows(xs: Anime[], rows: Anime[]) {
 
 /**
  * New episodes out on the site that you haven't watched yet (the card's episode counts as watched).
- * Only for weekly shows that are still airing; finished / older series are watched at your own pace.
+ * Only for weekly shows; finished / older series are watched at your own pace. A weekly that has finished
+ * airing still counts while you're watching it: the site being done doesn't mean you've seen the finale.
  */
 function unwatched(a: Anime) {
-  if (a.kind !== 'weekly' || a.airing_status === 'finished') return 0
-  if (a.latest_episode == null || a.archived) return 0
+  if (a.kind !== 'weekly' || a.latest_episode == null || a.archived) return 0
+  if (a.airing_status === 'finished' && a.status !== 'watching') return 0
   return Math.max(0, a.latest_episode - (a.episode ?? 0))
+}
+
+/** You've seen the whole season, including a last episode the site may not have uploaded yet. */
+function watchedAll(a: Anime) {
+  return a.status === 'completed' || (a.episode ?? 0) >= Math.max(a.total_episodes ?? 0, a.latest_episode ?? 0)
 }
 
 /** Where "Watch" goes: your next unwatched episode when one is out, else the episode you're on. */
@@ -766,6 +772,7 @@ function Card({
   const link = watchUrl(a)
   const dropInfo = drop ? describeDrop(drop, new Date(now)) : null
   const finishedAiring = isWeekly && a.airing_status === 'finished'
+  const allWatched = watchedAll(a)
   const seasons = a.seasons ?? []
   const seasonIdx = currentIndex(seasons, animeKey, a.url)
   const { next, upcoming } = whatsNext(seasons, animeKey, a.url)
@@ -866,7 +873,9 @@ function Card({
 
           {isWeekly && !a.archived && (
             finishedAiring ? (
-              <div className="drop done">✓ Finished airing</div>
+              <div className="drop done">
+                {allWatched ? '✓ Finished airing' : a.latest_episode != null && a.latest_episode <= (a.episode ?? 0) ? `Finished airing · Ep ${nextEp} isn’t on the site yet` : 'Finished airing · not watched to the end yet'}
+              </div>
             ) : dropInfo ? (
               <div className={`drop ${dropInfo.soon ? 'soon' : ''} ${dropInfo.today ? 'today' : ''}`} title={`${dropInfo.every} — next: ${dropInfo.full}`}>
                 <span className="drop-icon" aria-hidden>🕒</span>
@@ -946,7 +955,7 @@ function Card({
         {/* Footer pinned to the bottom of the card, so buttons line up across a row. */}
         <div className="card-footer">
           {isWeekly && !a.archived && (
-            <button className={`archive-btn ${finishedAiring ? 'suggest' : ''}`} onClick={archive} title="Done with this weekly — move it to the archive">
+            <button className={`archive-btn ${finishedAiring && allWatched ? 'suggest' : ''}`} onClick={archive} title="Done with this weekly — move it to the archive">
               ✓ Done · Archive
             </button>
           )}
