@@ -15,7 +15,10 @@ export async function latestEpisode(pageUrl: string, html: string): Promise<numb
 // Anikoto loads the episode list from /ajax/episode/list/<id>; each item has data-num and data-sub="1" once subtitled.
 async function anikotoLatest(u: URL, html: string): Promise<number | null> {
   const id = html.match(/id="watch-main"[^>]*data-id="(\d+)"/)?.[1] ?? html.match(/data-id="(\d+)"[^>]*data-url=/)?.[1]
-  if (!id) return null
+  return id ? anikotoLatestById(u, id) : null
+}
+
+export async function anikotoLatestById(u: URL, id: string): Promise<number | null> {
   const r = await fetch(`${u.origin}/ajax/episode/list/${id}`, {
     headers: { 'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest', Referer: u.href, Accept: 'application/json' },
     signal: AbortSignal.timeout(8000),
@@ -44,7 +47,8 @@ function reanimeLatest(html: string): number | null {
   let any = 0
   for (const obj of topLevelObjects(block)) {
     const n = Number(obj.match(/\bnumber:(\d+)/)?.[1] ?? obj.match(/\bepisode_number:(\d+)/)?.[1])
-    if (!n || /\bplayable:false/.test(obj)) continue
+    // Upcoming shows can list placeholder episodes, which have no `playable` flag at all.
+    if (!n || !/\bplayable:true/.test(obj)) continue
     any = Math.max(any, n)
     if (!/\bsubbed:false/.test(obj)) subbed = Math.max(subbed, n)
   }

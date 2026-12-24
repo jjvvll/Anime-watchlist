@@ -49,7 +49,7 @@ The **Other links** tab saves any link. The title, image and a short summary are
 
 ## Seasons
 
-Each card follows the whole show. The app reads the show's season list from Anikoto (its season bar) or Re:ANIME (its "Related Anime" list).
+Each card follows the whole show. The app reads the show's season list from Anikoto (its season bar) or Re:ANIME (its page data), and checks which seasons are actually out. Announced seasons are marked *not out yet*: a card is never moved to one, and it isn't offered as the next season until it can be watched.
 
 - **Season picker** on the card: shows every season, and picking one moves the card there.
 - **▶ Season done — start …** appears once you reach the last episode or set the status to Completed. Movies, OVAs and specials are skipped when working out the next season.
@@ -80,4 +80,4 @@ For anime the sites list but that can't be watched yet, such as a movie still in
 - Add it like any other anime (a Re:ANIME `/anime/…` info-page link works too). If nothing can be played yet, the card shows **Not out yet** and **🔔 Notify me when it's out** is turned on. You can switch it off on the card or in the form.
 - The app re-checks waiting cards every couple of hours whenever it's open. When one becomes watchable, a **Now available** banner appears with **Watch now** and **Dismiss**, and the card shows **Just released**.
 - The extension also checks every hour in the background and shows a desktop notification. Clicking it opens the episode. This needs Chrome running and your watchlist server reachable (`npm run dev`, or your Vercel address in the extension's Settings). The popup has a **Check now** button.
-- **Waiting filter:** everything that's listed but not out yet. When you press **Completed all seasons**, the app checks the show's whole list (seasons and movies) and adds anything unreleased as a Waiting card with its alert on. On any card, the season dropdown has **⏳ Find seasons / movies not out yet**, and Completed cards also show a **⏳ Check for unreleased** button.
+- **Waiting filter:** everything that's listed but not out yet. When you press **Completed all seasons**, the app checks the show's whole list (seasons and movies) and adds anything unreleased as a Waiting card with its alert on. Shows you've finished are also re-checked about once a week. Nothing is added for a show you're still in the middle of. On any card, the season dropdown has **⏳ Find seasons / movies not out yet**, and Completed cards also show a **⏳ Check for unreleased** button.

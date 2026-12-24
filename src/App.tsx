@@ -3,7 +3,7 @@ import { api, ApiError, siteName, STATUS_LABELS, type Anime, type AnimeInput, ty
 import { AnimeForm } from './AnimeForm.tsx'
 import { SetupScreen } from './SetupScreen.tsx'
 import { animeKey, progressLabel, urlForEpisode } from './episode.ts'
-import { currentIndex, nextSeason, orderedMains } from './seasons.ts'
+import { currentIndex, isReleased, releasedMains, whatsNext } from './seasons.ts'
 import { describeDrop, nextDrop } from './airing.ts'
 import { Links } from './Links.tsx'
 import { Discover } from './Discover.tsx'
@@ -393,6 +393,9 @@ function Watchlist({
     }
   }
 
+  // Shows / seasons that have their own card, so another card of the same show doesn't offer to move there.
+  const tracked = useMemo(() => new Set(items.map((x) => animeKey(x.url))), [items])
+
   // Anime you asked to be told about that have just become watchable (until you dismiss them).
   const released = items.filter((a) => a.notify_release && a.released_at)
 
@@ -431,6 +434,7 @@ function Watchlist({
   }
 
   const cardProps = {
+    tracked,
     onCheckUpcoming: checkUpcoming,
     onSchedule: scheduleSeason,
     onSwitchSeason: switchSeason,
@@ -716,6 +720,7 @@ function Watchlist({
 function Card({
   anime: a,
   now,
+  tracked,
   showKind = false,
   onPatch,
   onEdit,
@@ -728,6 +733,7 @@ function Card({
 }: {
   anime: Anime
   now: number
+  tracked: Set<string | null>
   showKind?: boolean
   onPatch: (a: Anime, c: AnimeInput, message?: string) => void
   onEdit: (a: Anime) => void
@@ -762,8 +768,8 @@ function Card({
   const finishedAiring = isWeekly && a.airing_status === 'finished'
   const seasons = a.seasons ?? []
   const seasonIdx = currentIndex(seasons, animeKey, a.url)
-  const next = nextSeason(seasons, animeKey, a.url)
-  const mains = orderedMains(seasons)
+  const { next, upcoming } = whatsNext(seasons, animeKey, a.url)
+  const mains = releasedMains(seasons) // only what's out: an announced season can't be completed
   const latestMain = mains[mains.length - 1]
   const onLatest = !latestMain || animeKey(latestMain.url) === animeKey(a.url)
   // Finished / older shows: one click to say "I've watched all of it".
@@ -897,8 +903,8 @@ function Card({
               {seasonIdx < 0 && <option value="">Seasons…</option>}
               <optgroup label="Move this card to">
                 {seasons.map((s, i) => (
-                  <option key={s.url} value={`move:${i}`}>
-                    {s.label}{s.year ? ` (${s.year})` : ''}{i === seasonIdx ? ' — current' : ''}
+                  <option key={s.url} value={`move:${i}`} disabled={i !== seasonIdx && !isReleased(s)}>
+                    {s.label}{s.year ? ` (${s.year})` : ''}{i === seasonIdx ? ' — current' : isReleased(s) ? '' : ' — not out yet'}
                   </option>
                 ))}
               </optgroup>
@@ -906,19 +912,24 @@ function Card({
                 {seasons.map((s, i) =>
                   i === seasonIdx ? null : (
                     <option key={`p${s.url}`} value={`plan:${i}`}>
-                      ＋ {s.label}{s.year ? ` (${s.year})` : ''}
+                      ＋ {s.label}{s.year ? ` (${s.year})` : ''}{isReleased(s) ? '' : ' — not out yet'}
                     </option>
                   ),
                 )}
               </optgroup>
             </select>
           )}
-          {seasonDone && next && (
+          {seasonDone && next && tracked.has(animeKey(next.url)) && (
+            <div className="drop done">✓ Season done · {next.label} has its own card</div>
+          )}
+          {seasonDone && next && !tracked.has(animeKey(next.url)) && (
             <button className="next-season-btn" onClick={() => onSwitchSeason(a, next.url)} title={next.title ?? next.label}>
               ▶ Season done — start {next.label}
             </button>
           )}
-          {seasonDone && !next && seasons.length > 1 && <div className="drop done">✓ Latest season finished</div>}
+          {seasonDone && !next && seasons.length > 1 && (
+            <div className="drop done">✓ {upcoming ? `All caught up · ${upcoming.label} isn’t out yet` : 'Latest season finished'}</div>
+          )}
           {(notOut || justReleased) && (
             <button
               className={`notify-btn ${a.notify_release ? 'on' : ''}`}

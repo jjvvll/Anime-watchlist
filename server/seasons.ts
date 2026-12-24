@@ -1,16 +1,51 @@
 // Reads the list of seasons / related entries from an Anikoto or Re:ANIME page.
 import { animeKey } from '../src/episode.ts'
 import type { SeasonEntry } from '../src/seasons.ts'
+import { anikotoLatestById } from './episodes.ts'
+import { baseTitle, newestPlayable, reanimeRelated, reanimeReleased, reanimeShow, type ReShow } from './reanime.ts'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
-export async function fetchSeasons(pageUrl: string, html: string): Promise<SeasonEntry[]> {
+/** From a page's HTML. `saved` is the list saved earlier: what was out then is still out, so it isn't asked again. */
+export async function fetchSeasons(pageUrl: string, html: string, saved: SeasonEntry[] = []): Promise<SeasonEntry[]> {
   const u = new URL(pageUrl)
   let list: SeasonEntry[] = []
-  if (u.hostname.includes('anikoto')) list = await anikotoSeasons(u, html)
+  if (u.hostname.includes('anikoto')) list = await anikotoSeasons(u, html, knownReleased(saved))
   else if (u.hostname.includes('reanime')) list = reanimeSeasons(u, html)
+  return tidy(list, pageUrl)
+}
 
+/** From Re:ANIME's JSON, with each entry marked as out or not. */
+export async function reanimeSeasonList(show: ReShow, pageUrl: string, saved: SeasonEntry[] = []): Promise<SeasonEntry[]> {
+  const { origin } = new URL(pageUrl)
+  const list = tidy(reanimeRelated(show, origin), pageUrl)
+  const known = knownReleased(saved)
+  for (const e of list) {
+    if (e.current) e.released = newestPlayable(show.episodes) > 0
+    else if (known.has(animeKey(e.url))) e.released = true
+  }
+  const slug = (e: SeasonEntry) => e.url.split('/watch/')[1]
+  if (list.some((e) => e.released == null)) {
+    const found = await reanimeReleased(origin, baseTitle(show.anime.title?.english || show.anime.title?.romaji || ''))
+    for (const e of list) e.released ??= found.get(slug(e)) ?? null
+  }
+  // The few the search didn't return: ask for each one.
+  const rest = list.filter((e) => e.released == null)
+  for (let i = 0; i < rest.length; i += 4) {
+    await Promise.all(rest.slice(i, i + 4).map(async (e) => {
+      const s = await reanimeShow(e.url)
+      if (s) e.released = newestPlayable(s.episodes) > 0
+    }))
+  }
+  return list
+}
+
+function knownReleased(saved: SeasonEntry[]) {
+  return new Set(saved.filter((e) => e.released).map((e) => animeKey(e.url)))
+}
+
+function tidy(list: SeasonEntry[], pageUrl: string): SeasonEntry[] {
   // Drop duplicates (same show listed twice) and make sure the page we're on is marked as current.
   const k = animeKey(pageUrl)
   const seen = new Set<string | null>()
@@ -43,10 +78,26 @@ async function anikotoApi(u: URL, path: string): Promise<string | null> {
  *  - /api/watch-order/<id> the "Related" sidebar (all seasons, movies and spin-offs, incl. "View all")
  * The season bar is preferred; many shows (e.g. The Elusive Samurai) only list their sequel under Related.
  */
-async function anikotoSeasons(u: URL, html: string): Promise<SeasonEntry[]> {
+async function anikotoSeasons(u: URL, html: string, known: Set<string | null>): Promise<SeasonEntry[]> {
   const id = html.match(/api\/(?:seasons|watch-order)\/(\d+)/)?.[1]
   if (!id) return []
   const [bar, related] = await Promise.all([anikotoApi(u, `seasons/${id}`), anikotoApi(u, `watch-order/${id}`)])
+
+  // The Related list also carries each show's id (data-tip), which is all its episode list needs.
+  const ids = new Map([...(related ?? '').matchAll(/data-tip="(\d+)"[\s\S]*?<a href="([^"]+)"/g)].map((m) => [animeKey(decode(m[2])), m[1]]))
+  const markReleased = async (list: SeasonEntry[]) => {
+    for (let i = 0; i < list.length; i += 4) {
+      await Promise.all(list.slice(i, i + 4).map(async (e) => {
+        const k = animeKey(e.url)
+        if (known.has(k)) e.released = true
+        else if (ids.has(k)) {
+          const n = await anikotoLatestById(u, ids.get(k)!).catch(() => null)
+          if (n != null) e.released = n > 0
+        }
+      }))
+    }
+    return list
+  }
 
   if (bar) {
     const out: SeasonEntry[] = []
@@ -59,7 +110,7 @@ async function anikotoSeasons(u: URL, html: string): Promise<SeasonEntry[]> {
         current: /\bactive\b/.test(m[1]),
       })
     }
-    if (out.length >= 2) return out
+    if (out.length >= 2) return markReleased(out)
   }
   if (!related) return []
 
@@ -79,7 +130,7 @@ async function anikotoSeasons(u: URL, html: string): Promise<SeasonEntry[]> {
     if (base && !baseName(jp).startsWith(base) && !base.startsWith(baseName(jp))) continue
     out.push({ url, label: decode(m[4]).trim(), title: jp || null, image: m[1] ? decode(m[1]) : null })
   }
-  return out
+  return out.length >= 2 ? markReleased(out) : out
 }
 
 /** "Nige Jouzu no Wakagimi 2nd Season" → "nige jouzu no wakagimi" */
@@ -169,18 +220,6 @@ function reanimeSeasons(u: URL, html: string): SeasonEntry[] {
       })
     : out
   return related.map(({ order: _order, ...e }) => e)
-}
-
-/** "A Certain Scientific Railgun T" → "a certain scientific railgun"; "Dali Si Rizhi 2" → "dali si rizhi" */
-function baseTitle(t: string) {
-  return t
-    .toLowerCase()
-    .replace(/[’']/g, "'")
-    .replace(/\s*[:(\-–—].*$/, '')
-    .replace(/\b(\d+(st|nd|rd|th)\s+season|season\s*\d+|part\s*\d+|cour\s*\d+)\b/g, '')
-    .replace(/\s+(ii|iii|iv|v|\d+|s|t|r|z|zz)$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
 }
 
 /** Labels from the visible list ("SEASON 1", "S", "OVA"), keyed by slug. */

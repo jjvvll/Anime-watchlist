@@ -1,4 +1,5 @@
 // MyAnimeList (official API v2, public data only — needs just MAL_CLIENT_ID) and the "For you" ranking.
+import { reanimeSearch, reanimeShow } from './reanime.ts'
 
 const MAL = 'https://api.myanimelist.net/v2'
 const UA =
@@ -180,12 +181,10 @@ export async function malIdsFor(rows: { id: string; url: string; anilist_id: num
 export async function findWatchPage(malId: number, titles: string[]): Promise<string | null> {
   const names = [...new Set(titles.filter(Boolean))]
   for (const q of names.slice(0, 2)) {
-    const html = await fetchText(`https://reanime.cz/search?q=${encodeURIComponent(q)}`)
-    const slugs = [...new Set([...(html ?? '').matchAll(/href="\/anime\/([^"?#]+)"/g)].map((m) => m[1]))].slice(0, 5)
-    for (const slug of slugs) {
-      const page = await fetchText(`https://reanime.cz/watch/${slug}`)
-      if (page?.match(/\bmal_id:(\d+)/)?.[1] === String(malId)) return `https://reanime.cz/watch/${slug}`
-    }
+    const urls = (await reanimeSearch('https://reanime.cz', q)).slice(0, 8).map((slug) => `https://reanime.cz/watch/${slug}`)
+    const shows = await mapLimit(urls, 4, (url) => reanimeShow(url))
+    const i = shows.findIndex((s) => s?.anime.mal_id === malId)
+    if (i >= 0) return urls[i]
   }
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
   const wanted = new Set(names.map(norm))

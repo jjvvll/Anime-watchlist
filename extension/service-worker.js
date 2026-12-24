@@ -31,6 +31,7 @@ async function setBadge(tabId, state) {
     tracked: ['#4cc38a', state.episode != null ? String(state.episode).slice(0, 4) : '✓'],
     missing: ['#8b7bff', '+'],
     sibling: ['#f5c04a', '↷'],
+    notout: ['#6b7280', '…'],
     error: ['#ff6b7a', '!'],
   }
   const [color, text] = styles[state.kind] ?? ['#000', '']
@@ -51,11 +52,13 @@ async function report(tabId, url, title, dryRun = false, finish = false) {
   try {
     const r = await callApi('/progress', { url, title, dryRun, finish })
     const at = Date.now()
-    const state = r.matched
+    const state = r.notOut
+      ? { kind: 'notout', anime: r.matched, url, title, at }
+      : r.matched
       ? {
           kind: 'tracked', anime: r.matched, episode: r.episode ?? r.matched.episode, changed: r.changed,
           switchedSeason: !!r.switchedSeason, finale: !!r.finale, movie: r.matched.total_episodes === 1,
-          nextSeason: r.nextSeason ?? null, url, title, at,
+          nextSeason: r.nextSeason ?? null, upcomingSeason: r.upcomingSeason ?? null, url, title, at,
         }
       : r.sibling
         ? { kind: 'sibling', anime: r.sibling, episode: r.episode, url, title, at }

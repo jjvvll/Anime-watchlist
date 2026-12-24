@@ -2,10 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { fetchPreview } from './preview.ts'
-import { fetchSeasons } from './seasons.ts'
+import { fetchSeasons, reanimeSeasonList } from './seasons.ts'
 import { latestEpisode, reanimeNextAiring } from './episodes.ts'
+import { isReanime, mapStatus, newestPlayable, reanimeShow, startedAt, type AiringStatus } from './reanime.ts'
 import { findWatchPage, malClient, malIdsFor, seasonOf } from './mal.ts'
-import { nextSeason, orderedMains, seasonPosition, type SeasonEntry } from '../src/seasons.ts'
+import { isSeasonOrMovie, releasedMains, seasonPosition, whatsNext, type SeasonEntry } from '../src/seasons.ts'
 import { animeKey, canonicalUrl, episodeFromTitle, episodeFromUrl, seasonFromTitle, urlForEpisode } from '../src/episode.ts'
 
 type Env = Record<string, string | undefined>
@@ -63,6 +64,9 @@ export function createApi(env: Env) {
     const header = req.headers['x-watchlist-password']
     return typeof header === 'string' && safeEqual(header, password)
   }
+
+  // The last card being added, so adds run one after another (see quickAdd).
+  let adding: Promise<unknown> = Promise.resolve()
 
   const requireDb = () => {
     if (!db) throw new HttpError(500, 'SUPABASE_URL and SUPABASE_SECRET_KEY must be set in .env')
@@ -124,7 +128,9 @@ export function createApi(env: Env) {
         const sibling = rows.find((r) => r.status !== 'plan' && r.seasons?.some((s) => animeKey(s.url) === key)) ?? null
         if (!sibling) return send(res, 200, { matched: null, episode: ep })
         if (body.dryRun) return send(res, 200, { matched: null, episode: ep, sibling })
-        const m = await fetchMetadata(pageUrl)
+        const m = await fetchMetadata(pageUrl, sibling.seasons)
+        // Looking at an announced season's page isn't watching it: the card stays on the season you're on.
+        if (m.latest_episode === 0) return send(res, 200, { matched: null, episode: null, notOut: true })
         const upd = await requireDb()
           .from(TABLE)
           .update(seasonSwitchChange(sibling, m, pageUrl, ep ?? m.episode))
@@ -136,37 +142,50 @@ export function createApi(env: Env) {
       }
       if (body.dryRun || ep == null) return send(res, 200, { matched: match, episode: ep, changed: false })
 
+      // A Waiting card: opening its page only counts once there's something to play.
+      if (match.latest_episode === 0) {
+        const [now] = (await recheck([match], new Date())) as unknown as AnimeRow[]
+        if (!now?.latest_episode) return send(res, 200, { matched: now ?? match, episode: null, changed: false, notOut: true })
+      }
+
       const newUrl = episodeFromUrl(pageUrl) != null ? pageUrl : urlForEpisode(pageUrl, ep)
       // Final episode of the season: mark it done, unless more episodes are still airing.
       // A movie (one episode) is often watched over several sittings, so opening it never completes it;
       // the extension's "Mark as finished" button sends `finish: true` instead.
       const movie = match.total_episodes === 1
       const finale = !!match.total_episodes && ep >= match.total_episodes && match.airing_status !== 'airing' && (!movie || body.finish === true)
-      const next = nextSeason(match.seasons, animeKey, match.url)
+      const { next, upcoming } = whatsNext(match.seasons, animeKey, match.url)
+      const after = { nextSeason: finale ? next : null, upcomingSeason: finale ? upcoming : null }
       // Finishing a season marks the card Completed; opening the next season later switches it back to Watching.
       const doneStatus = finale && match.status !== 'completed' ? 'completed' : null
       if (match.episode === ep && match.url === newUrl && !doneStatus) {
-        return send(res, 200, { matched: match, episode: ep, changed: false, finale, movie, nextSeason: finale ? next : null })
+        return send(res, 200, { matched: match, episode: ep, changed: false, finale, movie, ...after })
       }
       const change: Record<string, unknown> = { episode: ep, url: newUrl, updated_at: new Date().toISOString() }
       if (match.status === 'plan' && ep > 0) change.status = 'watching'
       if (doneStatus) change.status = doneStatus
       const upd = await requireDb().from(TABLE).update(change).eq('id', match.id).select(COLUMNS).single()
       if (upd.error) throw dbError(upd.error)
-      return send(res, 200, { matched: upd.data, episode: ep, changed: true, finale, movie, nextSeason: finale ? next : null })
+      return send(res, 200, { matched: upd.data, episode: ep, changed: true, finale, movie, ...after })
     }
 
-    // "Completed all seasons": move the card to the latest season, at its last episode, and mark it completed.
+    // "Completed all seasons": move the card to the latest season that's out, at its last episode, and mark it completed.
     const ca = path.match(/^\/anime\/([0-9a-f-]{36})\/complete-all$/i)
     if (ca && method === 'POST') {
       const cur = await requireDb().from(TABLE).select(COLUMNS).eq('id', ca[1]).single()
       if (cur.error) throw dbError(cur.error)
       const row = cur.data as unknown as AnimeRow
-      const mains = orderedMains(row.seasons ?? [])
-      const last = mains[mains.length - 1]
+      // The saved list can be a week old, so make sure the season really has episodes; else take the one before.
+      const mains = releasedMains(row.seasons ?? [])
+      let last = mains.pop()
+      let m: Metadata | null = null
+      while (last && animeKey(last.url) !== animeKey(row.url)) {
+        m = await fetchMetadata(last.url, row.seasons)
+        if (m.latest_episode !== 0) break
+        last = mains.pop()
+      }
       let change: Record<string, unknown>
-      if (last && animeKey(last.url) !== animeKey(row.url)) {
-        const m = await fetchMetadata(last.url)
+      if (last && m && animeKey(last.url) !== animeKey(row.url)) {
         change = { ...seasonSwitchChange(row, m, last.url, null), url: last.url }
         change.episode = m.total_episodes ?? m.latest_episode ?? null
         change.total_episodes = m.total_episodes ?? m.latest_episode ?? null
@@ -204,7 +223,8 @@ export function createApi(env: Env) {
       const cur = await requireDb().from(TABLE).select(COLUMNS).eq('id', sw[1]).single()
       if (cur.error) throw dbError(cur.error)
       const row = cur.data as unknown as AnimeRow
-      const m = await fetchMetadata(target)
+      const m = await fetchMetadata(target, row.seasons)
+      if (m.latest_episode === 0) throw new HttpError(409, `${m.title ?? 'That season'} isn't out yet, so your card stays where it is`)
       const upd = await requireDb()
         .from(TABLE)
         .update(seasonSwitchChange(row, m, target, episodeFromUrl(target)))
@@ -370,11 +390,11 @@ export function createApi(env: Env) {
       // Also (re)check season lists: missing ones, ones saved by an older version of the season reader,
       // and anything not checked for a week (new seasons get announced).
       const seasonsCutoff = new Date(Math.max(now.getTime() - 7 * 24 * 3600_000, Date.parse(SEASON_READER_UPDATED))).toISOString()
+      // Archived shows too: that's how their card learns that the next season has come out.
       const staleSeasons = await requireDb()
         .from(TABLE)
         .select(CHECK_FIELDS)
         .or(`seasons.is.null,airing_checked_at.is.null,airing_checked_at.lt.${seasonsCutoff}`)
-        .eq('archived', false)
         .neq('status', 'dropped')
         .limit(6)
       const dueAiring = (data ?? []).filter((r) => {
@@ -385,11 +405,11 @@ export function createApi(env: Env) {
       const waiting = await waitingForRelease(now, 2 * 3600_000)
       const due = [...new Map([...dueAiring, ...(staleSeasons.data ?? []), ...waiting].map((r) => [r.id, r])).values()].slice(0, 40)
       const updated = (await recheck(due, now)) as unknown as AnimeRow[]
-      // Shows whose season list was due: add any season or movie that's listed but not out yet to Waiting.
-      // Each card is scanned when it's new and then about once a week, six per refresh (the app repeats it).
+      // Shows whose season list was due and that you've finished: add the next season or movie to Waiting when
+      // it's announced. Never for a show you're still in the middle of, that only fills the list with extras.
       const scanIds = new Set((staleSeasons.data ?? []).map((r) => r.id))
       const toScan = updated
-        .filter((r) => scanIds.has(r.id) && r.status !== 'dropped' && (r.seasons?.length ?? 0) > 1)
+        .filter((r) => scanIds.has(r.id) && r.status === 'completed' && !r.archived && !whatsNext(r.seasons, animeKey, r.url).next)
       const addedIds = (await mapLimit(toScan, 2, (r) => findUpcoming(r, true).catch(() => []))).flat().map((u) => u.card_id).filter(Boolean)
       let added: unknown[] = []
       if (addedIds.length) {
@@ -447,10 +467,10 @@ export function createApi(env: Env) {
     throw new HttpError(404, 'Not found')
   }
 
-  /** Adds the anime at a watch link with everything auto-detected; returns the existing card if it's already tracked. */
   /**
    * The show's other seasons / movies that the site lists but nothing can be played yet (a movie in cinemas,
    * an announced season). With `add`, each becomes its own Waiting card (Plan to watch, release alert on).
+   * OVAs, specials and shorts are only included when you asked for the scan yourself (`manual`).
    */
   async function findUpcoming(row: AnimeRow, add: boolean, manual = false) {
     let seasons = row.seasons
@@ -464,9 +484,11 @@ export function createApi(env: Env) {
     const mine = await requireDb().from(TABLE).select('url,seasons')
     if (mine.error) throw dbError(mine.error)
     const tracked = new Set((mine.data ?? []).map((x) => animeKey(String(x.url))))
-    const candidates = seasons.filter((e) => (manual || !e.auto_added) && !tracked.has(animeKey(e.url))).slice(0, 20)
-    const checked = await mapLimit(candidates, 4, async (e) => ({ e, latest: await watchableEpisodes(e.url) }))
-    const notOut = checked.filter((c) => c.latest === 0).map((c) => c.e)
+    const candidates = seasons
+      .filter((e) => e.released !== true && (manual || (!e.auto_added && isSeasonOrMovie(e))) && !tracked.has(animeKey(e.url)))
+      .slice(0, 20)
+    const checked = await mapLimit(candidates, 4, async (e) => ({ e, info: await releaseInfo(e.url) }))
+    const notOut = checked.filter((c) => c.info.latest === 0 && c.info.awaited).map((c) => c.e)
     const out: { label: string; title: string | null; url: string; card_id: string | null }[] = []
     for (const e of notOut) {
       let card_id: string | null = null
@@ -501,7 +523,7 @@ export function createApi(env: Env) {
   /** Re-reads each anime's page and saves what changed; marks the release the moment something is watchable. */
   async function recheck(rows: CheckRow[], now: Date) {
     const updated = await mapLimit(rows, 5, async (r) => {
-      const m = await fetchMetadata(r.url).catch(() => null)
+      const m = await fetchMetadata(r.url, r.seasons).catch(() => null)
       const change: Record<string, unknown> = { airing_checked_at: now.toISOString() }
       // An empty list is saved as [] so single-season shows aren't re-checked every time.
       if (m) {
@@ -513,6 +535,13 @@ export function createApi(env: Env) {
       if (m?.total_episodes) change.total_episodes = m.total_episodes
       if (m?.anilist_id) change.anilist_id = m.anilist_id
       if (m && m.latest_episode != null) change.latest_episode = m.latest_episode
+      if (m?.latest_episode === 0) {
+        // Nothing is out, so "Watching, episode 1" can only come from opening its page. Put it back to not
+        // started, or episode 1 would count as watched on release day.
+        if (r.status === 'watching' && (r.episode ?? 0) <= 1) Object.assign(change, { status: 'plan', episode: null })
+        // It was taken for watchable before (placeholder episodes): turn its release alert on after all.
+        if (r.latest_episode) change.notify_release = true
+      }
       if (r.notify_release && !r.released_at && m?.latest_episode && m.latest_episode > 0) change.released_at = now.toISOString()
       const res = await requireDb().from(TABLE).update(change).eq('id', r.id).select(COLUMNS).single()
       return res.data
@@ -525,7 +554,14 @@ export function createApi(env: Env) {
    * page is already tracked. With `asSeparateSeason`, another season of a show you already follow gets its
    * own card (scheduling Season 3 while you're on Season 2) instead of being treated as the same card.
    */
-  async function quickAdd(rawUrl: string, pageTitle: string, forceStatus?: 'plan', asSeparateSeason = false) {
+  function quickAdd(...args: Parameters<typeof quickAddNow>) {
+    // One at a time: two tabs scanning at once would both see "not in the list yet" and add it twice.
+    const run = adding.then(() => quickAddNow(...args))
+    adding = run.catch(() => {})
+    return run
+  }
+
+  async function quickAddNow(rawUrl: string, pageTitle: string, forceStatus?: 'plan', asSeparateSeason = false) {
     const pageUrl = canonicalUrl(rawUrl)
     const key = animeKey(pageUrl)
     if (!key || !/^https?:\/\//i.test(pageUrl)) throw new HttpError(400, 'Invalid link')
@@ -537,7 +573,8 @@ export function createApi(env: Env) {
 
     const m = await fetchMetadata(pageUrl)
     if (!m.title && !cleanTitle(pageTitle)) throw new HttpError(422, "Couldn't read that page — check the link")
-    const ep = m.episode ?? episodeFromTitle(pageTitle)
+    // Page titles say "Episode 1" even for shows that aren't out yet.
+    const ep = m.latest_episode === 0 ? null : (m.episode ?? episodeFromTitle(pageTitle))
     const row = {
       title: m.title ?? (cleanTitle(pageTitle) || 'Untitled'),
       url: ep != null && episodeFromUrl(pageUrl) == null ? urlForEpisode(pageUrl, ep) : pageUrl,
@@ -556,7 +593,17 @@ export function createApi(env: Env) {
     }
     const ins = await requireDb().from(TABLE).insert(row).select(COLUMNS).single()
     if (ins.error) throw dbError(ins.error)
-    return { row: ins.data as unknown as AnimeRow, created: true }
+    const mine = ins.data as unknown as AnimeRow
+    // Online, another server instance may have added the same page in the meantime: keep the first, drop ours.
+    const all = await requireDb().from(TABLE).select(COLUMNS)
+    const same = ((all.data ?? []) as unknown as (AnimeRow & { created_at: string })[])
+      .filter((r) => animeKey(r.url) === key)
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id))
+    if (same.length > 1 && same[0].id !== mine.id) {
+      await requireDb().from(TABLE).delete().eq('id', mine.id)
+      return { row: same[0], created: false }
+    }
+    return { row: mine, created: true }
   }
 
   // The links table is separate, so a missing one means only that SQL step is pending.
@@ -579,7 +626,7 @@ export function createApi(env: Env) {
 }
 
 // Bump when the season reader changes, so every saved season list is re-read once.
-const SEASON_READER_UPDATED = '2026-11-29T09:13:18Z'
+const SEASON_READER_UPDATED = '2026-12-24T06:19:02Z'
 
 /** Runs `fn` over `items` with at most `limit` running at once (keeps the anime sites happy). */
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -596,7 +643,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out
 }
 
-const CHECK_FIELDS = 'id,url,next_episode_at,airing_checked_at,latest_episode,notify_release,released_at,seasons,status,title'
+const CHECK_FIELDS = 'id,url,next_episode_at,airing_checked_at,latest_episode,notify_release,released_at,seasons,status,title,episode'
 interface CheckRow {
   id: string
   url: string
@@ -608,6 +655,7 @@ interface CheckRow {
   seasons: SeasonEntry[] | null
   status: string
   title: string
+  episode: number | null
 }
 
 interface AnimeRow {
@@ -623,6 +671,11 @@ interface AnimeRow {
   seasons: SeasonEntry[] | null
   latest_episode: number | null
   thumbnail_url?: string | null
+  archived: boolean
+  next_episode_at: string | null
+  airing_checked_at: string | null
+  notify_release: boolean
+  released_at: string | null
 }
 
 function cleanSeasons(v: unknown): SeasonEntry[] | null {
@@ -640,6 +693,8 @@ function cleanSeasons(v: unknown): SeasonEntry[] | null {
       format: str(e.format, 20),
       year: typeof e.year === 'number' ? e.year : null,
       current: !!e.current,
+      relation: str(e.relation, 20),
+      released: typeof e.released === 'boolean' ? e.released : null,
       ...(e.auto_added ? { auto_added: true } : {}),
     }]
   })
@@ -706,18 +761,77 @@ function clean(body: Record<string, unknown>) {
   return out
 }
 
-/** Newest watchable episode of a page, reading only its episode list (0 = listed but not out yet). */
-async function watchableEpisodes(url: string): Promise<number | null> {
+/**
+ * Whether a page has anything to watch (`latest` 0 = listed, but nothing to play), and whether that's still to
+ * come (`awaited`): a 2018 special the site never got isn't, a movie that ran in cinemas this year is.
+ */
+async function releaseInfo(url: string): Promise<{ latest: number | null; awaited: boolean }> {
+  const show = isReanime(url) ? await reanimeShow(url) : null
+  if (show) {
+    const started = startedAt(show)
+    const recent = started != null && started > Date.now() - 550 * 24 * 3600_000 // about a year and a half
+    return { latest: newestPlayable(show.episodes), awaited: mapStatus(show.anime.status) !== 'finished' || recent }
+  }
   const r = await fetch(canonicalUrl(url), {
     headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
     redirect: 'follow',
     signal: AbortSignal.timeout(12000),
   }).catch(() => null)
-  if (!r?.ok) return null
-  return latestEpisode(r.url, (await r.text()).slice(0, 1_500_000)).catch(() => null)
+  if (!r?.ok) return { latest: null, awaited: false }
+  return { latest: await latestEpisode(r.url, (await r.text()).slice(0, 1_500_000)).catch(() => null), awaited: true }
 }
 
-async function fetchMetadata(rawUrl: string) {
+interface Metadata {
+  title: string | null
+  thumbnail: string | null
+  season: number | null
+  episode: number | null
+  kind: Kind | null
+  airing_status: AiringStatus | null
+  next_episode_at: string | null
+  total_episodes: number | null
+  anilist_id: number | null
+  seasons: SeasonEntry[]
+  /** Newest episode you can watch; 0 = nothing out yet; null = couldn't tell. */
+  latest_episode: number | null
+}
+
+const kindOf = (s: AiringStatus | null): Kind | null => (s === 'airing' || s === 'upcoming' ? 'weekly' : s ? 'series' : null)
+
+/** Re:ANIME from the JSON its pages load; null when that can't be read (then the page itself is). */
+async function reanimeMetadata(url: string, saved: SeasonEntry[]): Promise<Metadata | null> {
+  const show = await reanimeShow(url)
+  if (!show) return null
+  const a = show.anime
+  const title = a.title?.english || a.title?.romaji || null
+  let airingStatus = mapStatus(a.status)
+  const total = a.episodes_total || null
+  // AniList fills the gaps (next episode time, episode count); a finished show with a known count has none.
+  const [al, seasons] = await Promise.all([
+    a.anilist_id && !(airingStatus === 'finished' && total) ? anilistLookup(a.anilist_id, []).catch(() => null) : null,
+    reanimeSeasonList(show, url, saved).catch(() => [] as SeasonEntry[]),
+  ])
+  airingStatus ??= al?.status ?? null
+  const latest = newestPlayable(show.episodes)
+  const next = [Date.parse(a.next_airing_episode?.airing_at ?? ''), (al?.nextAt ?? 0) * 1000].find((t) => t > Date.now())
+  return {
+    title,
+    thumbnail: a.cover_image?.extra_large || a.cover_image?.large || null,
+    season: (title && seasonFromTitle(title)) || seasonPosition(seasons, animeKey, url),
+    // A link without an episode opens episode 1; "?ep=latest" the newest one. Nothing out: no episode.
+    episode: latest === 0 ? null : (episodeFromUrl(url) ?? (/[?&]ep=latest\b/i.test(url) ? latest : 1)),
+    kind: kindOf(airingStatus),
+    airing_status: airingStatus,
+    next_episode_at: next ? new Date(next).toISOString() : null,
+    total_episodes: al?.episodes ?? total,
+    anilist_id: a.anilist_id || null,
+    seasons,
+    latest_episode: latest,
+  }
+}
+
+/** Everything a card needs from its page. `saved` is the card's season list, so known seasons aren't re-checked. */
+async function fetchMetadata(rawUrl: string, saved?: SeasonEntry[] | null): Promise<Metadata> {
   // Re:ANIME info pages carry no episode list; read the watch page instead.
   const raw = canonicalUrl(rawUrl)
   let target: URL
@@ -728,6 +842,9 @@ async function fetchMetadata(rawUrl: string) {
   }
   if (!/^https?:$/.test(target.protocol)) throw new HttpError(400, 'Invalid link')
 
+  const re = isReanime(raw) ? await reanimeMetadata(raw, saved ?? []) : null
+  if (re) return re
+
   const r = await fetch(target, {
     headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
     redirect: 'follow',
@@ -736,9 +853,9 @@ async function fetchMetadata(rawUrl: string) {
   if (!r || !r.ok) {
     return {
       title: null, thumbnail: null, season: null, episode: episodeFromUrl(raw),
-      kind: null as Kind | null, airing_status: null, next_episode_at: null, total_episodes: null, anilist_id: null,
-      seasons: [] as SeasonEntry[],
-      latest_episode: null as number | null,
+      kind: null, airing_status: null, next_episode_at: null, total_episodes: null, anilist_id: null,
+      seasons: [],
+      latest_episode: null,
     }
   }
 
@@ -784,7 +901,7 @@ async function fetchMetadata(rawUrl: string) {
   const notOnAniList = !anilistId && /\banilist_id:0\b/.test(html)
   const [alFound, seasons, latest] = await Promise.all([
     notOnAniList ? null : anilistLookup(anilistId, [jp, title ?? ''].filter(Boolean)).catch(() => null),
-    fetchSeasons(r.url, html).catch(() => [] as SeasonEntry[]),
+    fetchSeasons(r.url, html, saved ?? []).catch(() => [] as SeasonEntry[]),
     latestEpisode(r.url, html).catch(() => null),
   ])
   let al = alFound
@@ -797,25 +914,28 @@ async function fetchMetadata(rawUrl: string) {
     total ??= al.episodes
   }
 
+  // Newest episode you can watch on the site. If the site's list couldn't be read, AniList's count of aired episodes.
+  let newest = latest ?? (al?.nextEpisode ? al.nextEpisode - 1 || null : airingStatus === 'finished' ? total : null)
+  // Anikoto numbers the odd extra strangely (Rock Is a Lady's Modesty lists 1-13 and 89).
+  if (newest && total && airingStatus === 'finished') newest = Math.min(newest, total)
+
   return {
     title,
     thumbnail,
     // No number in the title (e.g. Dragon Maid "S")? Use its position in the site's season list.
     season: season ?? seasonPosition(seasons, animeKey, r.url),
-    episode,
-    kind: (airingStatus === 'airing' || airingStatus === 'upcoming' ? 'weekly' : airingStatus ? 'series' : null) as Kind | null,
+    episode: newest === 0 ? null : episode,
+    kind: kindOf(airingStatus),
     airing_status: airingStatus,
     next_episode_at: nextAt ? new Date(nextAt * 1000).toISOString() : null,
     total_episodes: total,
     anilist_id: anilistId,
     seasons,
-    // Newest episode you can watch on the site. If the site's list couldn't be read, AniList's count of aired episodes.
-    latest_episode: latest ?? (al?.nextEpisode ? al.nextEpisode - 1 || null : airingStatus === 'finished' ? total : null),
+    latest_episode: newest,
   }
 }
 
 type Kind = 'weekly' | 'series'
-type Metadata = Awaited<ReturnType<typeof fetchMetadata>>
 
 /** The fields to write when a card moves to another season of the same show. */
 function seasonSwitchChange(row: { season: number | null; kind: string; seasons: SeasonEntry[] | null }, m: Metadata, pageUrl: string, ep: number | null) {
@@ -844,8 +964,6 @@ function seasonSwitchChange(row: { season: number | null; kind: string; seasons:
   }
 }
 
-type AiringStatus = 'airing' | 'finished' | 'upcoming'
-
 function parseAiring(html: string) {
   let airingStatus: AiringStatus | null = null
   let nextAt: number | null = null
@@ -871,14 +989,6 @@ function parseAiring(html: string) {
   // Only trust a countdown that's in the future.
   if (nextAt && nextAt * 1000 < Date.now()) nextAt = null
   return { airingStatus, nextAt, anilistId }
-}
-
-function mapStatus(s: string): AiringStatus | null {
-  const v = s.toUpperCase().replace(/ /g, '_')
-  if (v === 'RELEASING' || v === 'HIATUS') return 'airing'
-  if (v === 'NOT_YET_RELEASED') return 'upcoming'
-  if (v === 'FINISHED' || v === 'CANCELLED') return 'finished'
-  return null
 }
 
 interface AniListMedia {

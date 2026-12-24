@@ -90,12 +90,18 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+// The page asks for this when it opens and whenever you return to the tab; overlapping asks share one answer.
+let refreshing: Promise<Anime[]> | null = null
+
 export const api = {
   session: () => call<{ authed: boolean; passwordRequired: boolean; configured: boolean }>('/session'),
   login: (password: string) => call('/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => call('/logout', { method: 'POST' }),
   list: () => call<Anime[]>('/anime'),
-  refreshAiring: () => call<Anime[]>('/refresh-airing', { method: 'POST' }),
+  refreshAiring: () =>
+    (refreshing ??= call<Anime[]>('/refresh-airing', { method: 'POST' }).finally(() => {
+      refreshing = null
+    })),
   create: (a: AnimeInput) => call<Anime>('/anime', { method: 'POST', body: JSON.stringify(a) }),
   update: (id: string, a: AnimeInput) =>
     call<Anime>(`/anime/${id}`, { method: 'PATCH', body: JSON.stringify(a) }),

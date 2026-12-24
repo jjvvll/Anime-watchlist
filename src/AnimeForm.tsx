@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, STATUS_LABELS, type AiringStatus, type Anime, type AnimeInput, type Kind, type Status } from './api.ts'
 import { animeKey, episodeFromUrl } from './episode.ts'
-import type { SeasonEntry } from './seasons.ts'
+import { isReleased, type SeasonEntry } from './seasons.ts'
 import { fromLocalInput, toLocalInput } from './airing.ts'
 import { refill } from './refill.ts'
 
@@ -77,7 +77,8 @@ export function AnimeForm({
       const next = {
         title: m.title ?? '',
         thumb: m.thumbnail ?? '',
-        episode: String(linkEp ?? m.episode ?? ''),
+        // Nothing out yet: links and page titles still say "Episode 1", but there's nothing to have watched.
+        episode: m.latest_episode === 0 ? '' : String(linkEp ?? m.episode ?? ''),
         season: String(m.season ?? (initial ? '' : 1)),
         total: String(m.total_episodes ?? ''),
         nextAt: toLocalInput(m.next_episode_at),
@@ -197,7 +198,7 @@ export function AnimeForm({
             {seasonList.findIndex((x) => animeKey(x.url) === animeKey(url)) < 0 && <option value={-1}>Choose a season…</option>}
             {seasonList.map((x, i) => (
               <option key={x.url} value={i}>
-                {x.label}{x.year ? ` (${x.year})` : ''}
+                {x.label}{x.year ? ` (${x.year})` : ''}{isReleased(x) ? '' : ' — not out yet'}
               </option>
             ))}
           </select>

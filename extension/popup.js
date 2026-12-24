@@ -35,6 +35,14 @@ function render(state, tab) {
     return
   }
 
+  if (state?.kind === 'notout') {
+    statusEl.append(
+      el('p', { textContent: "This one isn't out yet." }),
+      el('p', { className: 'muted', textContent: state.anime ? "It's in your watchlist; tracking starts once it's released." : 'Your card stays on the season you were watching.' }),
+    )
+    return
+  }
+
   if (state?.kind === 'tracked') {
     const a = state.anime
     statusEl.append(
@@ -50,7 +58,8 @@ function render(state, tab) {
     if (state.finale && state.nextSeason) {
       statusEl.append(el('p', { className: 'next', textContent: `🎉 Last episode — marked as completed. Next up: ${state.nextSeason.label}; open it and the card follows.` }))
     } else if (state.finale) {
-      statusEl.append(el('p', { className: 'next', textContent: '🎉 Last episode — marked as completed.' }))
+      const soon = state.upcomingSeason ? ` ${state.upcomingSeason.label} isn't out yet.` : ''
+      statusEl.append(el('p', { className: 'next', textContent: `🎉 Last episode — marked as completed.${soon}` }))
     } else if (state.movie && a.status !== 'completed') {
       // Movies aren't completed just by opening them; you say when you're done.
       const btn = el('button', { textContent: '✓ Mark as finished', className: 'primary' })
